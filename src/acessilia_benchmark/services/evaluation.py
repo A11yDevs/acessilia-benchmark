@@ -50,8 +50,8 @@ def config_for(destination, plan, profile):
 def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
     if profile not in {"auto", "basic", "full", "runtime"}:
         raise ValueError("Perfil inválido; use auto, basic, full ou runtime.")
-    if timeout <= 0:
-        raise ValueError("Timeout deve ser positivo.")
+    if not 0 < timeout < float("inf"):
+        raise ValueError("Timeout deve ser positivo e finito.")
     destination, plan = load_plan(workspace, name)
     if profile == "auto":
         profile = "full" if plan["evaluator"] else "runtime"
@@ -131,7 +131,9 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
         metadata.update(status="failed", failure_kind="evaluator_launch", error=str(error))
         write(artifacts / "execution.json", metadata)
         seal(artifacts / "execution.json")
-        raise ValueError("Não foi possível iniciar o avaliador; consulte execution.json.") from error
+        raise ValueError(
+            "Não foi possível iniciar o avaliador; consulte execution.json."
+        ) from error
     metadata.update(
         seconds=result.seconds, returncode=result.returncode, timed_out=result.timed_out
     )
@@ -167,6 +169,7 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
             for path in sorted(artifacts.rglob("*.json"))
             if path.name != "execution.json"
         }
+        metadata["artifacts_sha256"]["report.html"] = digest(artifacts / "report.html")
         write(artifacts / "execution.json", metadata)
     except (ValueError, OSError, KeyError) as error:
         metadata.update(status="failed", failure_kind="evaluation_validation", error=str(error))

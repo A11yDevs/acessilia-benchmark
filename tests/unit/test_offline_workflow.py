@@ -43,7 +43,10 @@ def offline_workspace(workspace):
         "expected_files": len(files),
         "expected_bytes": sum(item["bytes"] for item in files),
     }
-    write(workspace.root / "datasets/registry.json", {"schema_version": 1, "datasets": {"omnidocbench": spec}})
+    write(
+        workspace.root / "datasets/registry.json",
+        {"schema_version": 1, "datasets": {"omnidocbench": spec}},
+    )
     write(
         snapshot / "download-manifest.json",
         {
@@ -67,9 +70,14 @@ def deterministic_evaluator(monkeypatch):
     monkeypatch.setattr(
         evaluation,
         "evaluator",
-        lambda *_: (FIXTURE, {"commit": "offline-fixture-evaluator-v1", "entrypoint": "evaluate.py"}),
+        lambda *_: (
+            FIXTURE,
+            {"commit": "offline-fixture-evaluator-v1", "entrypoint": "evaluate.py"},
+        ),
     )
-    monkeypatch.setattr(evaluation, "runtime_versions", lambda *args, **kwargs: {"python": "fixture"})
+    monkeypatch.setattr(
+        evaluation, "runtime_versions", lambda *args, **kwargs: {"python": "fixture"}
+    )
     monkeypatch.setattr(evaluation.subprocess, "run", lambda *args, **kwargs: None)
 
     def run(command, log, **kwargs):
@@ -93,21 +101,37 @@ def deterministic_evaluator(monkeypatch):
             )
             prediction = (predictions / f"{case_id}.md").read_text(encoding="utf-8").strip()
             distance = (
-                0.0
-                if prediction == expected
-                else 0.5
-                if prediction.startswith("partial")
-                else 1.0
+                0.0 if prediction == expected else 0.5 if prediction.startswith("partial") else 1.0
             )
             scores[image] = distance
-            text_rows.append({"img_id": image, "gt": expected, "pred": prediction, "metric": {"Edit_dist": distance}})
-            table_rows.append({"img_id": image, "gt": "table", "pred": "table", "metric": {"TEDS": 1 - distance, "Edit_dist": distance}})
-            formula_rows.append({"img_id": image, "gt": "x", "pred": "x", "metric": {"Edit_dist": distance}})
-            order_rows.append({"img_id": image, "gt": "order", "pred": "order", "metric": {"Edit_dist": distance}})
+            text_rows.append(
+                {
+                    "img_id": image,
+                    "gt": expected,
+                    "pred": prediction,
+                    "metric": {"Edit_dist": distance},
+                }
+            )
+            table_rows.append(
+                {
+                    "img_id": image,
+                    "gt": "table",
+                    "pred": "table",
+                    "metric": {"TEDS": 1 - distance, "Edit_dist": distance},
+                }
+            )
+            formula_rows.append(
+                {"img_id": image, "gt": "x", "pred": "x", "metric": {"Edit_dist": distance}}
+            )
+            order_rows.append(
+                {"img_id": image, "gt": "order", "pred": "order", "metric": {"Edit_dist": distance}}
+            )
         average = sum(scores.values()) / len(scores)
         metrics = {
             "text_block": {"all": {"Edit_dist": {"ALL_page_avg": average}}},
-            "table": {"all": {"TEDS": {"ALL": 1 - average}, "Edit_dist": {"ALL_page_avg": average}}},
+            "table": {
+                "all": {"TEDS": {"ALL": 1 - average}, "Edit_dist": {"ALL_page_avg": average}}
+            },
             "display_formula": {"all": {"Edit_dist": {"ALL_page_avg": average}}},
             "reading_order": {"all": {"Edit_dist": {"ALL_page_avg": average}}},
         }
@@ -183,12 +207,17 @@ def test_four_cli_commands_are_reproducible_without_network_or_inference(
     assert coverage["metrics"]["Edit_dist"]["scored_applicable_cases"] == 4
     assert coverage["empty_prediction_cases"] == 1
     assert "case/page-0/text_block/Edit_dist" in comparison["quality_regressions"]
+    report = (workspace.run_dir("offline-candidate") / "basic/report.html").read_text()
+    assert "Melhores e piores casos por métrica" in report
+    assert "1 previsões vazias" in report
+    assert "<meter" in report
     html = html_output.read_text(encoding="utf-8")
-    assert "role=\"img\"" in html
+    assert 'role="img"' in html
     assert "Estado por caso" in html
     assert "Previsões vazias" in html
     assert "<table>" in html
-    assert "https://" not in html
+    assert 'src="https://' not in html
+    assert 'href="https://' not in html
 
 
 def test_import_rejects_a_missing_frozen_prediction(offline_workspace, monkeypatch):

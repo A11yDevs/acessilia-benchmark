@@ -15,6 +15,7 @@ from acessilia_benchmark.processes import run_logged
 from acessilia_benchmark.reporting import (
     _case_quality_summary,
     _failure_counts,
+    _reference_applicability,
     normalize_numbers,
     processing_assessment,
     summarize,
@@ -441,7 +442,25 @@ def test_document_metrics_require_explicit_stable_document_id(tmp_path):
     assert _case_quality_summary(destination, plan, artifacts, "basic")[3] == {}
 
 
-@pytest.mark.parametrize("profile,timeout", [("unknown", 10), ("basic", 0)])
+def test_reference_coverage_follows_each_official_evaluator():
+    title = {"category_type": "title", "order": 1}
+    ignored = {"category_type": "table", "order": 2, "ignore": True}
+    table = {"category_type": "table", "order": 1}
+    assert _reference_applicability([{"layout_dets": [title, ignored]}], "omnidocbench") == {
+        "text_block": True,
+        "table": False,
+        "display_formula": False,
+        "reading_order": True,
+    }
+    assert _reference_applicability([{"layout_dets": [table]}], "omnidocbench")["reading_order"]
+    assert not _reference_applicability([{"layout_dets": [table]}], "drdocbench-dev")[
+        "reading_order"
+    ]
+
+
+@pytest.mark.parametrize(
+    "profile,timeout", [("unknown", 10), ("basic", 0), ("basic", float("nan"))]
+)
 def test_invalid_evaluation_parameters_fail_before_creating_artifacts(workspace, profile, timeout):
     with pytest.raises(ValueError):
         evaluate(workspace, "nonexistent", profile, timeout)

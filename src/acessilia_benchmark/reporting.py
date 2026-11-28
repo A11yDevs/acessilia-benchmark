@@ -8,8 +8,9 @@ from pathlib import Path
 from statistics import mean
 from urllib.parse import quote
 
-from .core.scoring import overall_details
+from .core.scoring import overall_details, unit_score
 from .io import digest, local_path, read, write
+from .services.visualization import render_evaluation_html
 
 
 def processing_assessment(
@@ -113,25 +114,18 @@ def processing_assessment(
     return {"status": status, "cases": cases, "origin": origin}
 
 
-def _reference_pages(destination, plan, case):
+def _reference_pages(destination, case, load_reference):
     """Load reference records for the case when the frozen plan identifies them."""
-    if isinstance(case.get("reference_index"), int):
-        path = destination / "ground-truth.json"
-        if path.is_file():
-            pages = read(path)
-            index = case["reference_index"]
-            if isinstance(pages, list) and 0 <= index < len(pages):
-                return [pages[index]]
+    if type(case.get("reference_index")) is int:
+        pages = load_reference(destination / "ground-truth.json")
+        index = case["reference_index"]
+        return [pages[index]] if pages is not None and 0 <= index < len(pages) else None
     references = case.get("references")
     if isinstance(references, list) and references:
         pages = []
         for reference in references:
-            path = Path(reference)
-            expected = plan.get("reference_sha256", {}).get(str(path))
-            if expected is None or not path.is_file() or digest(path) != expected:
-                return None
-            value = read(path)
-            if not isinstance(value, list):
+            value = load_reference(Path(reference))
+            if value is None:
                 return None
             pages.extend(value)
         return pages
@@ -154,32 +148,38 @@ def _case_id(case):
     return case.get("id") or Path(case.get("prediction", "case")).stem
 
 
-def _case_targets(identifier, prediction_aliases, image_aliases):
+def _case_target(identifier, prediction_aliases, image_aliases):
     stem = Path(str(identifier)).stem
-    direct = prediction_aliases.get(stem)
-    return direct if direct else image_aliases.get(stem, set())
+    targets = prediction_aliases.get(stem) or image_aliases.get(stem, set())
+    if len(targets) != 1:
+        raise ValueError(f"Identificador do avaliador ausente no plano ou ambíguo: {identifier!r}.")
+    return next(iter(targets))
 
 
-def _reference_applicability(pages):
-    if pages is None:
+def _reference_applicability(pages, dataset):
+    if pages is None or any(
+        not isinstance(page, dict) or not isinstance(page.get("layout_dets"), list)
+        for page in pages
+    ):
         return None
+    omni = dataset == "omnidocbench"
+    text_categories = {"text_block", "title", "code_txt", "code_txt_caption", "reference"}
+    order_categories = text_categories | {"table", "equation_isolated"} if omni else text_categories
     blocks = [
         block
         for page in pages
-        if isinstance(page, dict)
-        for block in page.get("layout_dets", [])
-        if isinstance(block, dict)
+        for block in page["layout_dets"]
+        if isinstance(block, dict) and not (omni and block.get("ignore"))
     ]
     categories = {block.get("category_type") for block in blocks}
-    ordered_count = sum(
-        isinstance(block.get("order"), int) and not isinstance(block.get("order"), bool)
-        for block in blocks
-    )
     return {
-        "text_block": "text_block" in categories,
+        "text_block": bool(categories & text_categories),
         "table": "table" in categories,
-        "display_formula": bool(categories & {"equation_isolated", "display_formula"}),
-        "reading_order": ordered_count >= 2,
+        "display_formula": "equation_isolated" in categories,
+        "reading_order": any(
+            block.get("category_type") in order_categories and type(block.get("order")) is int
+            for block in blocks
+        ),
     }
 
 
@@ -194,13 +194,22 @@ def _case_quality_summary(destination, plan, artifacts, profile):
     case_metrics = {_case_id(case): {} for case in plan.get("cases", [])}
     case_details = {}
     prediction_aliases, image_aliases = _case_aliases(plan)
+    references = {}
+
+    def load_reference(path):
+        if path not in references:
+            expected = plan.get("reference_sha256", {}).get(str(path))
+            value = read(path) if expected and path.is_file() and digest(path) == expected else None
+            references[path] = value if isinstance(value, list) else None
+        return references[path]
+
     for case in plan.get("cases", []):
         case_id = _case_id(case)
         prediction = local_path(destination / "predictions", case["prediction"])
         exists = prediction.is_file()
         empty = exists and not prediction.read_text(encoding="utf-8").strip()
-        pages = _reference_pages(destination, plan, case)
-        applicability = _reference_applicability(pages)
+        pages = _reference_pages(destination, case, load_reference)
+        applicability = _reference_applicability(pages, plan.get("dataset"))
         case_details[case_id] = {
             "prediction": "missing" if not exists else "empty" if empty else "present",
             "reference": "available" if pages is not None else "unknown",
@@ -221,11 +230,11 @@ def _case_quality_summary(destination, plan, artifacts, profile):
                 raise ValueError(f"Métricas por página inválidas: {component}.")
             page_metrics = values
             for identifier, value in values.items():
-                number = _finite_metric(value)
+                number = unit_score(value, f"{component}/Edit_dist/{identifier}")
                 if number is None:
                     continue
-                for case_id in _case_targets(identifier, prediction_aliases, image_aliases):
-                    observed[case_id][component]["Edit_dist"].append(number)
+                case_id = _case_target(identifier, prediction_aliases, image_aliases)
+                observed[case_id][component]["Edit_dist"].append(number)
 
         files = list(result_dir.glob(f"*_{component}_result.json"))
         if len(files) > 1:
@@ -244,13 +253,11 @@ def _case_quality_summary(destination, plan, artifacts, profile):
             for metric in metric_names:
                 if metric == "Edit_dist" and page_metrics:
                     continue
-                number = _finite_metric(row_metrics.get(metric))
+                number = unit_score(row_metrics.get(metric), f"{component}/{metric}")
                 if number is None:
                     continue
-                for case_id in _case_targets(
-                    row.get("img_id", ""), prediction_aliases, image_aliases
-                ):
-                    observed[case_id][component][metric].append(number)
+                case_id = _case_target(row.get("img_id", ""), prediction_aliases, image_aliases)
+                observed[case_id][component][metric].append(number)
 
     for case_id, components in observed.items():
         for component, values in components.items():
@@ -268,11 +275,18 @@ def _case_quality_summary(destination, plan, artifacts, profile):
                     component_values.setdefault(metric, None)
     for case_id, details in case_details.items():
         scores = case_metrics[case_id]
+        applicability = details["applicable"]
         for component, metrics in scores.items():
             for metric, value in metrics.items():
                 if value is not None:
-                    details["metrics"].setdefault(component, {})[metric] = "scored"
-        applicability = details["applicable"]
+                    state = (
+                        "scored_unknown_reference"
+                        if applicability is None
+                        else "scored"
+                        if applicability[component]
+                        else "unexpected_score"
+                    )
+                    details["metrics"].setdefault(component, {})[metric] = state
         for component, metric_names in component_metrics.items():
             if applicability is None:
                 continue
@@ -288,11 +302,11 @@ def _case_quality_summary(destination, plan, artifacts, profile):
 
     coverage = {}
     for component, metric_names in component_metrics.items():
-        applicable_ids = [
+        applicable_ids = {
             case_id
             for case_id, details in case_details.items()
             if details["applicable"] is not None and details["applicable"][component]
-        ]
+        }
         component_report = {
             "expected_cases": len(case_details),
             "reference_cases": sum(
@@ -320,11 +334,12 @@ def _case_quality_summary(destination, plan, artifacts, profile):
                 for case_id in case_details
                 if case_metrics[case_id].get(component, {}).get(metric) is not None
             ]
-            unscored_applicable = [case_id for case_id in applicable_ids if case_id not in scored]
+            scored_applicable = applicable_ids.intersection(scored)
+            unscored_applicable = sorted(applicable_ids - scored_applicable)
             component_report["metrics"][metric] = {
                 "scored_cases": len(scored),
                 "unscored_applicable_cases": unscored_applicable,
-                "scored_applicable_cases": sum(case_id in applicable_ids for case_id in scored),
+                "scored_applicable_cases": len(scored_applicable),
                 "unexpected_scored_cases": [
                     case_id
                     for case_id in scored
@@ -334,7 +349,7 @@ def _case_quality_summary(destination, plan, artifacts, profile):
                 "scored_unknown_reference_cases": [
                     case_id for case_id in scored if case_details[case_id]["applicable"] is None
                 ],
-                "coverage": len(set(scored) & set(applicable_ids)) / len(applicable_ids)
+                "coverage": len(scored_applicable) / len(applicable_ids)
                 if applicable_ids
                 else None,
             }
@@ -502,7 +517,6 @@ def summarize(destination, plan, artifacts, metrics, profile, evaluation_binding
     )
     summary["evaluated_blocks"] = block_counts
     summary = normalize_numbers(summary)
-    write(artifacts / "summary.json", summary)
     label = (
         "AUTOVERIFICAÇÃO COM REFERÊNCIAS — NÃO É SCORE DO ACESSILIA"
         if plan["fixture"]
@@ -660,6 +674,8 @@ def summarize(destination, plan, artifacts, metrics, profile, evaluation_binding
         lines += ["", "## Vínculo da avaliação", "", "```json"]
         lines += [json.dumps(evaluation_binding, indent=2, ensure_ascii=False), "```"]
     (artifacts / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (artifacts / "report.html").write_text(render_evaluation_html(summary, plan), encoding="utf-8")
+    write(artifacts / "summary.json", summary)
 
 
 def _selection_group_summary(plan, artifacts):

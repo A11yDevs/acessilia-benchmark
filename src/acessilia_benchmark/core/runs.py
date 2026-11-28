@@ -224,12 +224,17 @@ def validate_predictions(destination, plan):
     return hashes
 
 
-def evaluation_binding(destination, plan, profile):
+def evaluation_binding(destination, plan, profile, *, source_hashes=None):
     """Bind a quality report to the exact frozen inputs that produced it."""
     manifest_path = destination / "prediction-manifest.json"
     verify_seal(manifest_path)
     manifest = read(manifest_path)
-    source_root = Path(__file__).resolve().parents[1]
+    if source_hashes is None:
+        source_root = Path(__file__).resolve().parents[1]
+        source_hashes = {
+            path.relative_to(source_root).as_posix(): digest(path)
+            for path in sorted(source_root.rglob("*.py"))
+        }
     return {
         "schema_version": 1,
         "plan_sha256": digest(destination / "plan.json"),
@@ -242,10 +247,7 @@ def evaluation_binding(destination, plan, profile):
         "case_ids": sorted(case["id"] for case in plan["cases"]),
         "reference_sha256": sorted(plan["reference_sha256"].values()),
         "evaluator": plan["evaluator"],
-        "benchmark_source_sha256": {
-            path.relative_to(source_root.parent.parent).as_posix(): digest(path)
-            for path in sorted(source_root.rglob("*.py"))
-        },
+        "benchmark_source_sha256": source_hashes,
         "profile": profile,
         "environment_lock_sha256": plan["environment_lock_sha256"],
         "prediction_origin": manifest["origin"],

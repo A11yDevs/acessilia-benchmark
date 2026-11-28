@@ -1,4 +1,4 @@
-"""Create a self-contained, accessible HTML view of a comparison result."""
+"""Create self-contained HTML views of quality reports and comparisons."""
 
 import html
 import json
@@ -74,7 +74,7 @@ def _aggregate_chart(rows, tolerance):
     if not comparable:
         return "<p>Não há deltas agregados finitos para desenhar.</p>"
     limit = max(1.0, max(abs(item["gain_points"]) for _, item in comparable))
-    width = 720
+    width = 880
     left = 330
     right = 250
     row_height = 34
@@ -91,7 +91,7 @@ def _aggregate_chart(rows, tolerance):
         category = "regression" if gain < -tolerance else "gain" if gain > tolerance else "within"
         marks.append(
             f'<text x="8" y="{y + 4}" class="label">{_text(key)}</text>'
-            f'<rect x="{x:.2f}" y="{y - 10}" width="{max(1, length):.2f}" height="18" '
+            f'<rect x="{x:.2f}" y="{y - 10}" width="{length:.2f}" height="18" '
             f'class="bar {category}" />'
             f'<text x="{center + right - 8}" y="{y + 4}" class="value">'
             f"{_text(f'{gain:+.2f} p.p.')} — {_text(_status(item, tolerance))}</text>"
@@ -99,7 +99,7 @@ def _aggregate_chart(rows, tolerance):
     return (
         f'<svg viewBox="0 0 {width} {height}" role="img" aria-labelledby="chart-title chart-desc">'
         '<title id="chart-title">Variação das métricas agregadas</title>'
-        '<desc id="chart-desc">Barras à esquerda representam regressão; barras à direita representam melhora. '
+        '<desc id="chart-desc">Barras à esquerda representam perda; barras à direita representam ganho. '
         "Os valores e estados também aparecem na tabela acessível abaixo.</desc>"
         + "".join(marks)
         + "</svg>"
@@ -252,6 +252,117 @@ def _pre(value):
     return "<pre>" + _text(json.dumps(value, indent=2, ensure_ascii=False)) + "</pre>"
 
 
+def _table(headers, rows):
+    if not rows:
+        return "<p>Nenhum resultado disponível.</p>"
+    header = "".join(f'<th scope="col">{_text(label)}</th>' for label in headers)
+    body = "".join(
+        f'<tr><th scope="row">{_text(label)}</th>'
+        + "".join(f"<td>{value}</td>" for value in values)
+        + "</tr>"
+        for label, *values in rows
+    )
+    return f'<div class="table-wrap"><table><thead><tr>{header}</tr></thead><tbody>{body}</tbody></table></div>'
+
+
+def _score_rows(tree, prefix=""):
+    for name, value in sorted(tree.items()):
+        path = f"{prefix} / {name}" if prefix else name
+        if isinstance(value, dict):
+            yield from _score_rows(value, path)
+        else:
+            yield path, value
+
+
+def _score_meter(value, maximum):
+    label = _text(_format(value))
+    if not isinstance(value, (int, float)) or not 0 <= value <= maximum:
+        return label
+    return f'<meter aria-label="Score {label} de {maximum}" value="{value}" max="{maximum}"></meter> {label}'
+
+
+def render_evaluation_html(summary, plan):
+    heading = f"Avaliação de {plan['dataset']}"
+    global_rows = [(key, _score_meter(value, 1)) for key, value in _score_rows(summary["metrics"])]
+    global_rows.insert(0, ("Overall local (0–100)", _score_meter(summary["overall"], 100)))
+    cases = summary["case_coverage"]
+    scores = summary["case_metrics"]
+    rankings = {}
+    case_rows = []
+    status_rows = []
+    for case_id, details in sorted(cases.items()):
+        status_rows.append((case_id, _text(details["prediction"]), _text(details["reference"])))
+        for component, metrics in sorted(details["metrics"].items()):
+            for metric, status in sorted(metrics.items()):
+                value = scores[case_id].get(component, {}).get(metric)
+                case_rows.append(
+                    (
+                        case_id,
+                        _text(f"{component} / {metric}"),
+                        _text(status),
+                        _text(_format(value)),
+                    )
+                )
+                if status == "scored" and (details["applicable"] or {}).get(component):
+                    rankings.setdefault((component, metric), []).append((value, case_id))
+    extremes = []
+    for (component, metric), ranked in sorted(rankings.items()):
+        ordered = sorted(
+            ranked, key=lambda row: (row[0] if metric == "Edit_dist" else -row[0], row[1])
+        )
+        best, worst = ordered[0], ordered[-1]
+        extremes.append(
+            (
+                f"{component} / {metric}",
+                _text(f"{best[1]} ({_format(best[0])})"),
+                _text(f"{worst[1]} ({_format(worst[0])})"),
+                str(len(ranked)),
+            )
+        )
+    document_rows = []
+    for document_id, details in sorted(summary.get("document_metrics", {}).items()):
+        for component, metrics in sorted(details["metrics"].items()):
+            for metric, value in sorted(metrics.items()):
+                coverage = details["metric_coverage"][component][metric]
+                document_rows.append(
+                    (
+                        document_id,
+                        _text(f"{component} / {metric}"),
+                        _text(_format(value)),
+                        f"{coverage['scored_applicable_cases']} / {coverage['applicable_cases']}",
+                    )
+                )
+    component_rows = [
+        (
+            f"{component} / {metric}",
+            str(data["scored_applicable_cases"]),
+            str(details["applicable_cases"]),
+        )
+        for component, details in sorted(summary["component_coverage"].items())
+        for metric, data in sorted(details["metrics"].items())
+    ]
+    origin = summary["prediction_origin"].get("kind")
+    origin_label = "Autoverificação com referências" if summary["fixture"] else origin
+    body = f"""<h1>{_text(heading)}</h1>
+<p>Revisão {_text(plan["dataset_revision"])}. Perfil {_text(summary["profile"])}. Origem {_text(origin_label)}.</p>
+<p>{len(cases)} casos. {sum(case["prediction"] == "empty" for case in cases.values())} previsões vazias.</p>
+<h2>Resultados agregados</h2>
+<p>Menor Edit distance indica melhor resultado. Para TEDS, CDM e Overall, maior é melhor.</p>
+{_table(("Métrica", "Score"), global_rows)}
+<h2>Cobertura por componente</h2>
+{_table(("Métrica", "Casos pontuados", "Casos aplicáveis"), component_rows)}
+<h2>Melhores e piores casos por métrica</h2>
+{_table(("Métrica", "Melhor", "Pior", "Casos pontuados"), extremes)}
+<h2>Resultados por documento</h2>
+{_table(("Documento", "Métrica", "Score", "Pontuados / aplicáveis"), document_rows)}
+<h2>Previsões e referências</h2>
+{_table(("Caso", "Previsão", "Referência"), status_rows)}
+<h2>Resultados por caso</h2>
+{_table(("Caso", "Métrica", "Estado", "Score"), case_rows)}
+"""
+    return _page(heading, body)
+
+
 def render_comparison_html(result):
     """Render aggregate, group, document, case and provenance details offline."""
     globals_ = _metric_rows(result, "global")
@@ -278,35 +389,13 @@ def render_comparison_html(result):
         "selection": result.get("selection"),
         "systems": result.get("systems"),
         "prediction_origins": result.get("prediction_origins"),
+        "evaluator_runtime": result.get("evaluator_runtime"),
+        "evaluation_bindings": result.get("evaluation_bindings"),
     }
-    return f"""<!doctype html>
-<html lang="pt-BR">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Comparação {_text(result.get("base"))} × {_text(result.get("candidate"))}</title>
-<style>
-:root {{ color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }}
-body {{ max-width: 1120px; margin: 2rem auto; padding: 0 1rem; }}
-h1, h2 {{ line-height: 1.2; }}
-.summary {{ border: 1px solid; border-radius: .5rem; padding: 1rem; margin: 1rem 0; }}
-.table-wrap {{ overflow-x: auto; margin: 1rem 0 2rem; }}
-table {{ border-collapse: collapse; width: 100%; }}
-th, td {{ border: 1px solid #777; padding: .5rem .65rem; text-align: left; vertical-align: top; }}
-thead {{ background: color-mix(in srgb, CanvasText 12%, Canvas); }}
-.status {{ font-weight: 650; }}
-svg {{ width: 100%; height: auto; margin: 1rem 0; }}
-.axis {{ stroke: currentColor; stroke-width: 1; }}
-.bar {{ fill: #386cb0; }} .bar.regression {{ fill: #a52a2a; }}
-.bar.within {{ fill: #777; }} .label {{ font-size: 12px; }} .value {{ font-size: 12px; }}
-pre {{ white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid #777; padding: .8rem; }}
-@media (prefers-reduced-motion: reduce) {{ * {{ scroll-behavior: auto !important; }} }}
-</style>
-</head>
-<body>
-<main>
-<h1>Comparação: {_text(result.get("base"))} × {_text(result.get("candidate"))}</h1>
-<p>Veredito: <strong>{_text(verdict)}</strong>. Profile: {_text(result.get("profile"))}.</p>
+    heading = f"Comparação {result.get('base')} × {result.get('candidate')}"
+    body = f"""<h1>{_text(heading)}</h1>
+<p>Veredito: <strong>{_text(verdict)}</strong>. Perfil: {_text(result.get("profile"))}.</p>
+<p>{_text(result.get("scope"))}</p>
 <section class="summary" aria-labelledby="context-title">
 <h2 id="context-title">Contexto e protocolo</h2>
 <dl>
@@ -338,20 +427,50 @@ pre {{ white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid #777; p
 {document_table}
 <h3>Cobertura documental por métrica</h3>
 {document_coverage_table}
-<p>O agrupamento por documento só é emitido quando o plano contém um identificador explícito.</p>
 </section>
 <section aria-labelledby="case-title">
 <h2 id="case-title">Métricas por caso</h2>
 {case_table}
 <h3>Maiores melhoras e regressões</h3>
 {case_highlights}
-<p>O destaque usa a média não ponderada dos ganhos finitos das métricas disponíveis por caso; não é um score oficial.</p>
+<p>O destaque usa a média não ponderada dos ganhos finitos das métricas disponíveis por caso.</p>
 </section>
 {runtime_section}
 <details><summary>Proveniência, sistemas e origem das previsões</summary>
 {_pre(provenance)}
 </details>
-<p>Relatório autocontido. Não carrega JavaScript, CSS, fontes ou dados de rede.</p>
+"""
+    return _page(heading, body)
+
+
+def _page(title, body):
+    return f"""<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{_text(title)}</title>
+<style>
+:root {{ color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }}
+body {{ max-width: 1120px; margin: 2rem auto; padding: 0 1rem; }}
+h1, h2 {{ line-height: 1.2; }}
+.summary {{ border: 1px solid; border-radius: .5rem; padding: 1rem; margin: 1rem 0; }}
+.table-wrap {{ overflow-x: auto; margin: 1rem 0 2rem; }}
+table {{ border-collapse: collapse; width: 100%; }}
+th, td {{ border: 1px solid #777; padding: .5rem .65rem; text-align: left; vertical-align: top; }}
+thead {{ background: color-mix(in srgb, CanvasText 12%, Canvas); }}
+.status {{ font-weight: 650; }}
+svg {{ width: 100%; height: auto; margin: 1rem 0; }}
+.axis {{ stroke: currentColor; stroke-width: 1; }}
+.bar {{ fill: #386cb0; }} .bar.regression {{ fill: #a52a2a; }}
+.bar.within {{ fill: #777; }} .label, .value {{ fill: currentColor; font-size: 12px; }}
+pre {{ white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid #777; padding: .8rem; }}
+@media (prefers-reduced-motion: reduce) {{ * {{ scroll-behavior: auto !important; }} }}
+</style>
+</head>
+<body>
+<main>
+{body}
 </main>
 </body>
 </html>
@@ -360,4 +479,5 @@ pre {{ white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid #777; p
 
 def write_comparison_html(path: Path, result):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render_comparison_html(result), encoding="utf-8")
+    with path.open("x", encoding="utf-8") as stream:
+        stream.write(render_comparison_html(result))

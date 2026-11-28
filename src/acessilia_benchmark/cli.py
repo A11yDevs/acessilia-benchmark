@@ -91,7 +91,9 @@ def main():
     sub.add_argument("--profile", choices=["basic", "full", "runtime"], default="full")
     sub.add_argument("--tolerance", type=float, default=0, help="Tolerância em pontos de 0–100.")
     sub.add_argument("--output", type=Path)
-    sub.add_argument("--html-output", type=Path, help="Exportar relatório HTML offline e acessível.")
+    sub.add_argument(
+        "--html-output", type=Path, help="Exportar relatório HTML offline e acessível."
+    )
     sub.add_argument("--fail-on-regression", action="store_true")
     sub.add_argument(
         "--fail-on-processing-review",

@@ -33,10 +33,12 @@ def imported(workspace, name, dataset="omnidocbench", limit=0, window_size=1):
     return destination, plan
 
 
-def evaluated(workspace, name, *, limit=0, distance=0.1, teds=0.9, document_metrics=None):
+def evaluated(
+    workspace, name, *, limit=0, distance=0.1, teds=0.9, document_metrics=None, source_hashes=None
+):
     destination, plan = imported(workspace, name, limit=limit)
     artifacts = destination / "basic"
-    binding = evaluation_binding(destination, plan, "basic")
+    binding = evaluation_binding(destination, plan, "basic", source_hashes=source_hashes)
     summary = {
         "profile": "basic",
         "evaluation_binding": binding,
@@ -114,7 +116,8 @@ def test_comparison_writes_self_contained_html(workspace, dataset_factory, tmp_p
     assert "Casos no plano B/C" in html
     assert "50.0% / 50.0%" in html
     assert "Case" not in html
-    assert "https://" not in html
+    assert 'src="https://' not in html
+    assert 'href="https://' not in html
 
 
 def test_comparison_returns_document_metrics_for_both_runs(workspace, dataset_factory):
@@ -239,6 +242,43 @@ def test_comparison_detects_direction_and_percentage_point_tolerance(workspace, 
         comparison.compare(workspace, "base", "candidate", "basic", 2.01)["verdict"]
         == "no_regression"
     )
+
+
+def test_comparison_at_tolerance_boundary(workspace, dataset_factory):
+    dataset_factory()
+    evaluated(workspace, "base", teds=0.9)
+    evaluated(workspace, "candidate", teds=0.895)
+    result = comparison.compare(workspace, "base", "candidate", "basic", tolerance=0.5)
+    assert result["metrics"]["table/TEDS/ALL"]["gain_points"] == -0.5
+    assert result["verdict"] == "no_regression"
+
+
+def test_comparison_uses_recorded_source_and_rejects_incompatible_versions(
+    workspace, dataset_factory, monkeypatch
+):
+    from acessilia_benchmark.core import runs
+
+    dataset_factory()
+    evaluated(workspace, "base")
+    evaluated(workspace, "candidate")
+
+    real_binding = runs.evaluation_binding
+
+    def changed_source(destination, plan, profile, *, source_hashes=None):
+        return real_binding(
+            destination,
+            plan,
+            profile,
+            source_hashes=source_hashes or {"services/evaluation.py": "different-version"},
+        )
+
+    monkeypatch.setattr(comparison, "evaluation_binding", changed_source)
+    assert comparison.compare(workspace, "base", "candidate", "basic")["verdict"] == "no_regression"
+    evaluated(
+        workspace, "new-version", source_hashes={"services/evaluation.py": "different-version"}
+    )
+    with pytest.raises(ValueError, match="Versões do código de avaliação"):
+        comparison.compare(workspace, "base", "new-version", "basic")
 
 
 @pytest.mark.parametrize("change", ["selection", "tamper", "missing_metric"])

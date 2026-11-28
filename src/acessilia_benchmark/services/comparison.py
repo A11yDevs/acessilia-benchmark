@@ -37,14 +37,17 @@ def _load(workspace, name, profile):
         for filename, expected in execution["artifacts_sha256"].items():
             if digest(local_path(artifacts, filename)) != expected:
                 raise ValueError(f"Artefato de avaliação alterado: {filename}")
-        expected_binding = evaluation_binding(destination, plan, profile)
+        binding = execution.get("evaluation_binding") or {}
+        source_hashes = binding.get("benchmark_source_sha256")
         if (
-            execution.get("evaluation_binding") != expected_binding
-            or summary.get("evaluation_binding") != expected_binding
+            not source_hashes
+            or binding
+            != evaluation_binding(destination, plan, profile, source_hashes=source_hashes)
+            or summary.get("evaluation_binding") != binding
         ):
             raise ValueError(
                 "Avaliação não está vinculada ao plano, referências e manifesto desta rodada; "
-                "execute evaluate novamente."
+                "prepare uma nova rodada e reavalie as previsões."
             )
         summary["evaluator_runtime"] = execution.get("runtime_versions")
         if execution["predictions_sha256"] != prediction_hashes:
@@ -233,20 +236,13 @@ def _document_coverage_signature(summary):
     }
 
 
-def _case_highlights(metrics, limit=5):
+def _case_highlights(metrics, tolerance, limit=5):
     by_case = {}
-    components = ("text_block", "table", "display_formula", "reading_order")
     for key, item in metrics.items():
         if not key.startswith("case/"):
             continue
-        remainder = key.removeprefix("case/")
-        for component in components:
-            marker = f"/{component}/"
-            if marker not in remainder:
-                continue
-            case_id, metric = remainder.rsplit(marker, 1)
-            by_case.setdefault(case_id, {})[f"{component}/{metric}"] = item
-            break
+        case_id, component, metric = key.removeprefix("case/").rsplit("/", 2)
+        by_case.setdefault(case_id, {})[f"{component}/{metric}"] = item
     ranked = []
     for case_id, details in by_case.items():
         gains = [
@@ -261,11 +257,11 @@ def _case_highlights(metrics, limit=5):
                 }
             )
     regressions = sorted(
-        (item for item in ranked if item["mean_gain_points"] < 0),
+        (item for item in ranked if item["mean_gain_points"] < -tolerance),
         key=lambda item: (item["mean_gain_points"], item["case_id"]),
     )[:limit]
     improvements = sorted(
-        (item for item in ranked if item["mean_gain_points"] > 0),
+        (item for item in ranked if item["mean_gain_points"] > tolerance),
         key=lambda item: (-item["mean_gain_points"], item["case_id"]),
     )[:limit]
     return {
@@ -395,6 +391,14 @@ def compare(
             raise ValueError("Protocolos Overall diferentes.")
         if left.get("evaluator_runtime") != right.get("evaluator_runtime"):
             raise ValueError("Versões do ambiente de avaliação diferentes.")
+        source_hashes = left.get("evaluation_binding", {}).get("benchmark_source_sha256")
+        if source_hashes != right.get("evaluation_binding", {}).get("benchmark_source_sha256"):
+            raise ValueError("Versões do código de avaliação do Benchmark diferentes.")
+        result["evaluator_runtime"] = left.get("evaluator_runtime")
+        result["evaluation_bindings"] = {
+            "base": left.get("evaluation_binding"),
+            "candidate": right.get("evaluation_binding"),
+        }
         left_cases = left["overall_details"].get("case_scores", {})
         right_cases = right["overall_details"].get("case_scores", {})
         if {k: sorted(v["components"]) for k, v in left_cases.items()} != {
@@ -412,7 +416,11 @@ def compare(
                 raise ValueError(f"Métrica perdeu/ganhou cobertura: {key}")
             delta = None if before is None else after - before
             # Overall is in percentage points; official component metrics are fractions.
-            gain = None if delta is None else delta * direction * (1 if key == "overall" else 100)
+            gain = (
+                None
+                if delta is None
+                else round(delta * direction * (1 if key == "overall" else 100), 12)
+            )
             result["metrics"][key] = {
                 "base": before,
                 "candidate": after,
@@ -421,7 +429,7 @@ def compare(
             }
             if gain is not None and gain < -tolerance:
                 result["quality_regressions"].append(key)
-        result["case_highlights"] = _case_highlights(result["metrics"])
+        result["case_highlights"] = _case_highlights(result["metrics"], tolerance)
         result["verdict"] = "regressed" if result["quality_regressions"] else "no_regression"
         result["scope"] = "Mesma amostra local; não é aceite tune/holdout nem ranking oficial."
     else:
@@ -442,7 +450,7 @@ def compare(
             raise ValueError(
                 "Escolha um arquivo HTML novo fora de runs/ para preservar as evidências."
             )
-    if output is not None and html_output is not None and output == html_output:
+    if output is not None and html_output is not None and output.resolve() == html_output.resolve():
         raise ValueError("JSON e HTML precisam usar caminhos de saída diferentes.")
     if output:
         write(output, result)
