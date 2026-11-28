@@ -18,7 +18,8 @@ medidas de acessibilidade. Um valor ausente permanece ausente; não vira zero.
 
 Os valores agregados seguem as saídas dos avaliadores fixados no catálogo; o
 Benchmark não recalcula o protocolo oficial de parsing. A cobertura adicional
-por componente conta os casos aplicáveis segundo as anotações, casos pontuados,
+por componente estima os casos aplicáveis pelas categorias das anotações que os
+avaliadores fixados usam e conta casos pontuados,
 previsões vazias e casos aplicáveis sem score. Essa cobertura é diagnóstica e
 não altera os denominadores ou o Overall oficial. A associação a documentos só
 é publicada quando o plano contém `document_id` explícito; nomes ou grupos
@@ -32,6 +33,15 @@ listados separadamente em `scored_unknown_reference_cases`. `compare` recusa
 comparações de qualidade se qualquer lado tiver scores inesperados ou scores
 com referência desconhecida, pois eles podem afetar as métricas agregadas do
 avaliador sem um denominador verificável.
+
+TEDS e Edit distance de tabela podem variar juntos, mas TEDS considera a árvore
+HTML e o conteúdo das células, enquanto Edit distance mede a distância nas
+representações normalizadas. A distância de fórmula é sensível à representação
+textual; CDM compara o resultado renderizado. Mantenha esses pares para
+diagnóstico e use apenas os componentes previstos no protocolo de cada Overall.
+Os destaques do comparador usam uma média simples dos ganhos disponíveis por
+caso. Métricas correlacionadas podem influenciar essa lista mais de uma vez.
+Para investigar uma falha específica, consulte a mesma métrica na tabela por caso.
 
 ## Limites de cobertura
 
@@ -77,6 +87,9 @@ esses contratos e referências estejam versionados e revisados.
   documenta avaliação de texto, tabelas, fórmulas e ordem de leitura.
 - [PubTabNet / TEDS](https://arxiv.org/abs/1911.10683) introduz estrutura HTML de
   referência e Tree-Edit-Distance-based Similarity para reconhecimento de tabelas.
+- [Dr.DocBench](https://huggingface.co/datasets/2077AIDataFoundation/DrDocBench#supported-tasks)
+  descreve tarefas de parsing, composição do Overall por página e tipos de
+  conteúdo difíceis presentes no dataset.
 - [Benchmarking PDF Accessibility Evaluation](https://doi.org/10.1145/3663547.3746380)
   usa sete critérios com anotações validadas por especialistas e distingue
   `Passed`, `Failed`, `Not Present` e `Cannot Tell`; sustenta a necessidade de

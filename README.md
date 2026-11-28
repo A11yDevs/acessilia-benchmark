@@ -46,11 +46,11 @@ rodada e registra a identidade da API e dos providers em `system.json`. A chave
 da API é usada apenas na consulta autenticada e não aparece nos artefatos. A
 qualidade de uma rodada também depende dos serviços, modelos e provedores do Core.
 
-Cada rodada recebe um nome único. O relatório fica em
-`runs/<rodada>/<perfil>/report.md` ou, para runtime, em
-`runs/<rodada>/runtime-report/report.md`. Dev e Omni têm referências e geram métricas
-de qualidade; test gera métricas de execução. Para detalhes de seleção, perfis e
-limites, consulte [avaliação](evaluation/README.md).
+Cada rodada recebe um nome único. Dev e Omni têm referências e geram relatórios
+de qualidade em `runs/<rodada>/<perfil>/report.html` e `report.md`. O relatório de
+execução fica em `runs/<rodada>/runtime-report/report.md`. Para detalhes de
+seleção, perfis e limites, consulte [avaliação](evaluation/README.md). Para usar
+previsões de outra ferramenta, siga o fluxo de [importação e comparação](docs/workflows.md#comparar-previsões-importadas).
 
 ## Opções e fluxos avançados
 
