@@ -17,13 +17,14 @@ def ordered_cases(workspace: Workspace, dataset, data_dir, seed, window_size=2):
     snapshot = data_dir / dataset / spec["revision"]
     groups = defaultdict(list)
     if dataset == "omnidocbench":
-        for page in read(snapshot / "OmniDocBench.json"):
+        for reference_index, page in enumerate(read(snapshot / "OmniDocBench.json")):
             info = page["page_info"]
             image = snapshot / "images" / Path(info["image_path"]).name
             case = {
                 "id": image.stem,
                 "images": [str(image)],
                 "prediction": image.stem + ".md",
+                "source_reference_index": reference_index,
                 "reference_pages": [page],
             }
             group = str(info.get("page_attribute", {}).get("data_source", "unknown"))

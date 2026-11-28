@@ -113,7 +113,277 @@ def processing_assessment(
     return {"status": status, "cases": cases, "origin": origin}
 
 
-def summarize(destination, plan, artifacts, metrics, profile):
+def _reference_pages(destination, plan, case):
+    """Load reference records for the case when the frozen plan identifies them."""
+    if isinstance(case.get("reference_index"), int):
+        path = destination / "ground-truth.json"
+        if path.is_file():
+            pages = read(path)
+            index = case["reference_index"]
+            if isinstance(pages, list) and 0 <= index < len(pages):
+                return [pages[index]]
+    references = case.get("references")
+    if isinstance(references, list) and references:
+        pages = []
+        for reference in references:
+            path = Path(reference)
+            expected = plan.get("reference_sha256", {}).get(str(path))
+            if expected is None or not path.is_file() or digest(path) != expected:
+                return None
+            value = read(path)
+            if not isinstance(value, list):
+                return None
+            pages.extend(value)
+        return pages
+    return None
+
+
+def _case_aliases(plan):
+    prediction_aliases = defaultdict(set)
+    image_aliases = defaultdict(set)
+    for case in plan.get("cases", []):
+        case_id = _case_id(case)
+        prediction_aliases[Path(case["prediction"]).stem].add(case_id)
+        prediction_aliases[Path(case_id).stem].add(case_id)
+        for image in case.get("images", []):
+            image_aliases[Path(image).stem].add(case_id)
+    return prediction_aliases, image_aliases
+
+
+def _case_id(case):
+    return case.get("id") or Path(case.get("prediction", "case")).stem
+
+
+def _case_targets(identifier, prediction_aliases, image_aliases):
+    stem = Path(str(identifier)).stem
+    direct = prediction_aliases.get(stem)
+    return direct if direct else image_aliases.get(stem, set())
+
+
+def _reference_applicability(pages):
+    if pages is None:
+        return None
+    blocks = [
+        block
+        for page in pages
+        if isinstance(page, dict)
+        for block in page.get("layout_dets", [])
+        if isinstance(block, dict)
+    ]
+    categories = {block.get("category_type") for block in blocks}
+    ordered_count = sum(
+        isinstance(block.get("order"), int) and not isinstance(block.get("order"), bool)
+        for block in blocks
+    )
+    return {
+        "text_block": "text_block" in categories,
+        "table": "table" in categories,
+        "display_formula": bool(categories & {"equation_isolated", "display_formula"}),
+        "reading_order": ordered_count >= 2,
+    }
+
+
+def _case_quality_summary(destination, plan, artifacts, profile):
+    """Report metric coverage by component and case without treating gaps as zero."""
+    component_metrics = {
+        "text_block": ("Edit_dist",),
+        "table": ("TEDS", "Edit_dist"),
+        "display_formula": ("Edit_dist", "CDM") if profile == "full" else ("Edit_dist",),
+        "reading_order": ("Edit_dist",),
+    }
+    case_metrics = {_case_id(case): {} for case in plan.get("cases", [])}
+    case_details = {}
+    prediction_aliases, image_aliases = _case_aliases(plan)
+    for case in plan.get("cases", []):
+        case_id = _case_id(case)
+        prediction = local_path(destination / "predictions", case["prediction"])
+        exists = prediction.is_file()
+        empty = exists and not prediction.read_text(encoding="utf-8").strip()
+        pages = _reference_pages(destination, plan, case)
+        applicability = _reference_applicability(pages)
+        case_details[case_id] = {
+            "prediction": "missing" if not exists else "empty" if empty else "present",
+            "reference": "available" if pages is not None else "unknown",
+            "applicable": applicability,
+            "metrics": {},
+        }
+
+    observed = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
+    result_dir = artifacts / "result"
+    for component, metric_names in component_metrics.items():
+        page_files = list(result_dir.glob(f"*_{component}_per_page_edit.json"))
+        if len(page_files) > 1:
+            raise ValueError(f"Métricas por página ambíguas: {component}.")
+        page_metrics = {}
+        if page_files:
+            values = read(page_files[0])
+            if not isinstance(values, dict):
+                raise ValueError(f"Métricas por página inválidas: {component}.")
+            page_metrics = values
+            for identifier, value in values.items():
+                number = _finite_metric(value)
+                if number is None:
+                    continue
+                for case_id in _case_targets(identifier, prediction_aliases, image_aliases):
+                    observed[case_id][component]["Edit_dist"].append(number)
+
+        files = list(result_dir.glob(f"*_{component}_result.json"))
+        if len(files) > 1:
+            raise ValueError(f"Artefatos de componente ambíguos: {component}.")
+        if not files:
+            continue
+        rows = read(files[0])
+        if not isinstance(rows, list):
+            raise ValueError(f"Artefatos de componente inválidos: {component}.")
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            row_metrics = row.get("metric")
+            if not isinstance(row_metrics, dict):
+                continue
+            for metric in metric_names:
+                if metric == "Edit_dist" and page_metrics:
+                    continue
+                number = _finite_metric(row_metrics.get(metric))
+                if number is None:
+                    continue
+                for case_id in _case_targets(
+                    row.get("img_id", ""), prediction_aliases, image_aliases
+                ):
+                    observed[case_id][component][metric].append(number)
+
+    for case_id, components in observed.items():
+        for component, values in components.items():
+            case_metrics[case_id][component] = {
+                metric: mean(scores) for metric, scores in values.items() if scores
+            }
+    for case_id, details in case_details.items():
+        applicability = details["applicable"]
+        if applicability is None:
+            continue
+        for component, metric_names in component_metrics.items():
+            if applicability[component]:
+                component_values = case_metrics[case_id].setdefault(component, {})
+                for metric in metric_names:
+                    component_values.setdefault(metric, None)
+    for case_id, details in case_details.items():
+        scores = case_metrics[case_id]
+        for component, metrics in scores.items():
+            for metric, value in metrics.items():
+                if value is not None:
+                    details["metrics"].setdefault(component, {})[metric] = "scored"
+        applicability = details["applicable"]
+        for component, metric_names in component_metrics.items():
+            if applicability is None:
+                continue
+            for metric in metric_names:
+                if applicability[component] and scores.get(component, {}).get(metric) is None:
+                    details["metrics"].setdefault(component, {})[metric] = (
+                        "empty_prediction_unscored"
+                        if details["prediction"] == "empty"
+                        else "applicable_unscored"
+                    )
+                elif not applicability[component]:
+                    details["metrics"].setdefault(component, {})[metric] = "not_applicable"
+
+    coverage = {}
+    for component, metric_names in component_metrics.items():
+        applicable_ids = [
+            case_id
+            for case_id, details in case_details.items()
+            if details["applicable"] is not None and details["applicable"][component]
+        ]
+        component_report = {
+            "expected_cases": len(case_details),
+            "reference_cases": sum(
+                details["reference"] == "available" for details in case_details.values()
+            ),
+            "unknown_reference_cases": sum(
+                details["reference"] == "unknown" for details in case_details.values()
+            ),
+            "applicable_cases": len(applicable_ids),
+            "not_applicable_cases": sum(
+                details["applicable"] is not None and not details["applicable"][component]
+                for details in case_details.values()
+            ),
+            "prediction_cases": sum(
+                details["prediction"] != "missing" for details in case_details.values()
+            ),
+            "empty_prediction_cases": sum(
+                details["prediction"] == "empty" for details in case_details.values()
+            ),
+            "metrics": {},
+        }
+        for metric in metric_names:
+            scored = [
+                case_id
+                for case_id in case_details
+                if case_metrics[case_id].get(component, {}).get(metric) is not None
+            ]
+            unscored_applicable = [case_id for case_id in applicable_ids if case_id not in scored]
+            component_report["metrics"][metric] = {
+                "scored_cases": len(scored),
+                "unscored_applicable_cases": unscored_applicable,
+                "scored_applicable_cases": sum(case_id in applicable_ids for case_id in scored),
+                "unexpected_scored_cases": [
+                    case_id
+                    for case_id in scored
+                    if case_details[case_id]["applicable"] is not None
+                    and not case_details[case_id]["applicable"][component]
+                ],
+                "scored_unknown_reference_cases": [
+                    case_id for case_id in scored if case_details[case_id]["applicable"] is None
+                ],
+                "coverage": len(set(scored) & set(applicable_ids)) / len(applicable_ids)
+                if applicable_ids
+                else None,
+            }
+        coverage[component] = component_report
+
+    document_cases = defaultdict(list)
+    for case in plan.get("cases", []):
+        document_id = case.get("document_id")
+        if not isinstance(document_id, str) or not document_id:
+            continue
+        document_cases[document_id].append(case)
+
+    document_metrics = {}
+    for document_id, cases in document_cases.items():
+        metrics_by_component = {}
+        coverage_by_component = {}
+        for component, metric_names in component_metrics.items():
+            metrics_by_component[component] = {}
+            coverage_by_component[component] = {}
+            applicable_cases = [
+                case
+                for case in cases
+                if case_details[_case_id(case)]["applicable"] is not None
+                and case_details[_case_id(case)]["applicable"][component]
+            ]
+            for metric in metric_names:
+                values = [
+                    case_metrics[_case_id(case)].get(component, {}).get(metric)
+                    for case in applicable_cases
+                ]
+                scored_values = [value for value in values if value is not None]
+                denominator = len(applicable_cases)
+                metrics_by_component[component][metric] = (
+                    mean(scored_values) if scored_values else None
+                )
+                coverage_by_component[component][metric] = {
+                    "applicable_cases": denominator,
+                    "scored_applicable_cases": len(scored_values),
+                    "coverage": len(scored_values) / denominator if denominator else None,
+                }
+        document_metrics[document_id] = {
+            "case_count": len(cases),
+            "metrics": metrics_by_component,
+            "metric_coverage": coverage_by_component,
+        }
+    return coverage, case_metrics, case_details, document_metrics
+
+
+def summarize(destination, plan, artifacts, metrics, profile, evaluation_binding=None):
     manifest_path = destination / "prediction-manifest.json"
     origin = read(manifest_path)["origin"] if manifest_path.is_file() else {"kind": "unknown"}
     aggregation = overall_details(metrics, plan["dataset"], profile, artifacts, plan["cases"])
@@ -129,7 +399,18 @@ def summarize(destination, plan, artifacts, metrics, profile):
             name: metrics.get(name, {}).get("all", {})
             for name in ("text_block", "table", "display_formula", "reading_order")
         },
+        "evaluation_status": "completed",
     }
+    if evaluation_binding is not None:
+        summary["evaluation_binding"] = evaluation_binding
+    component_coverage, case_metrics, case_coverage, document_metrics = _case_quality_summary(
+        destination, plan, artifacts, profile
+    )
+    summary["component_coverage"] = component_coverage
+    summary["case_metrics"] = case_metrics
+    summary["case_coverage"] = case_coverage
+    if document_metrics:
+        summary["document_metrics"] = document_metrics
     selection_groups = _selection_group_summary(plan, artifacts)
     if selection_groups is not None:
         summary["selection_groups"] = selection_groups
@@ -332,6 +613,52 @@ def summarize(destination, plan, artifacts, metrics, profile):
         lines += ["", "Referência:", ""]
         lines += ["    " + line for line in str(block["gt"]).splitlines()]
         lines += ["", "Previsão:", ""] + ["    " + line for line in str(block["pred"]).splitlines()]
+    lines += ["", "## Cobertura por componente", ""]
+    lines += [
+        "Casos aplicáveis vêm das anotações de referência. Casos sem pares, previsões "
+        "vazias e componentes não aplicáveis permanecem distintos; uma avaliação que "
+        "falha não produz este relatório. Valores nulos indicam ausência de score, não zero.",
+        "",
+        "| Componente / métrica | Aplicáveis | Pontuados | Sem score aplicável | Vazios | Cobertura |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for component, details in component_coverage.items():
+        for metric, metric_details in details["metrics"].items():
+            coverage_value = metric_details["coverage"]
+            lines.append(
+                f"| {component} / {metric} | {details['applicable_cases']} | "
+                f"{metric_details['scored_applicable_cases']} | "
+                f"{len(metric_details['unscored_applicable_cases'])} | "
+                f"{details['empty_prediction_cases']} | "
+                f"{coverage_value:.1%} |"
+                if coverage_value is not None
+                else f"| {component} / {metric} | {details['applicable_cases']} | "
+                f"{metric_details['scored_applicable_cases']} | "
+                f"{len(metric_details['unscored_applicable_cases'])} | "
+                f"{details['empty_prediction_cases']} | indisponível |"
+            )
+    lines += ["", "## Resultados por caso", "", "```json"]
+    lines += [
+        json.dumps(
+            {"coverage": case_coverage, "metrics": case_metrics}, indent=2, ensure_ascii=False
+        )
+    ]
+    lines += ["```"]
+    if document_metrics:
+        lines += [
+            "",
+            "## Resultados por documento",
+            "",
+            "Média não ponderada dos casos com referência conhecida e componente aplicável. "
+            "`metric_coverage` informa, por componente e métrica, os casos aplicáveis, "
+            "os pontuados e a cobertura. O agrupamento exige `document_id` explícito.",
+            "",
+            "```json",
+        ]
+        lines += [json.dumps(document_metrics, indent=2, ensure_ascii=False), "```"]
+    if evaluation_binding is not None:
+        lines += ["", "## Vínculo da avaliação", "", "```json"]
+        lines += [json.dumps(evaluation_binding, indent=2, ensure_ascii=False), "```"]
     (artifacts / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

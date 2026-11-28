@@ -13,6 +13,7 @@ from acessilia_benchmark.core.scoring import compute_overall
 from acessilia_benchmark.io import digest, read, seal, write
 from acessilia_benchmark.processes import run_logged
 from acessilia_benchmark.reporting import (
+    _case_quality_summary,
     _failure_counts,
     normalize_numbers,
     processing_assessment,
@@ -366,6 +367,78 @@ def test_fixture_report_never_claims_system_performance(tmp_path):
     summarize(tmp_path, plan, tmp_path, {}, "basic")
     assert "NÃO É SCORE DO ACESSILIA" in (tmp_path / "report.md").read_text()
     assert read(tmp_path / "summary.json")["overall"] is None
+
+
+def test_document_metrics_require_explicit_stable_document_id(tmp_path):
+    destination = tmp_path / "run"
+    artifacts = destination / "basic"
+    result_dir = artifacts / "result"
+    cases = []
+    reference_hashes = {}
+    for page in (1, 2, 3, 4):
+        reference = tmp_path / f"reference-{page}.json"
+        if page < 3:
+            write(
+                reference,
+                [{"layout_dets": [{"category_type": "text_block", "order": 0, "text": "ref"}]}],
+            )
+            reference_hashes[str(reference)] = digest(reference)
+        elif page == 3:
+            write(
+                reference,
+                [{"layout_dets": [{"category_type": "table", "order": 0}]}],
+            )
+            reference_hashes[str(reference)] = digest(reference)
+        case_id = f"DOMAIN/document_page_{page}-{page}"
+        prediction = f"DOMAIN/document_page_{page}-{page}.md"
+        case = {
+            "id": case_id,
+            "prediction": prediction,
+            "images": [f"/fixture/page_{page}.jpg"],
+            "references": [str(reference)] if page < 4 else [],
+            "document_id": "document",
+        }
+        cases.append(case)
+        prediction_path = destination / "predictions" / prediction
+        prediction_path.parent.mkdir(parents=True, exist_ok=True)
+        prediction_path.write_text("predicted", encoding="utf-8")
+    write(
+        result_dir / "run_text_block_per_page_edit.json",
+        {
+            "document_page_1-1.png": 0.2,
+            "document_page_2-2.png": 0.4,
+            "document_page_3-3.png": 0.8,
+            "document_page_4-4.png": 1.0,
+        },
+    )
+    plan = {
+        "cases": cases,
+        "reference_sha256": reference_hashes,
+    }
+
+    coverage, case_metrics, case_coverage, documents = _case_quality_summary(
+        destination, plan, artifacts, "basic"
+    )
+
+    assert coverage["text_block"]["applicable_cases"] == 2
+    assert coverage["text_block"]["metrics"]["Edit_dist"]["unexpected_scored_cases"] == [
+        cases[2]["id"]
+    ]
+    assert coverage["text_block"]["metrics"]["Edit_dist"]["scored_unknown_reference_cases"] == [
+        cases[3]["id"]
+    ]
+    assert case_metrics[cases[0]["id"]]["text_block"]["Edit_dist"] == 0.2
+    assert documents["document"]["metrics"]["text_block"]["Edit_dist"] == pytest.approx(0.3)
+    assert documents["document"]["case_count"] == 4
+    assert documents["document"]["metric_coverage"]["text_block"]["Edit_dist"] == {
+        "applicable_cases": 2,
+        "scored_applicable_cases": 2,
+        "coverage": 1.0,
+    }
+    assert case_coverage[cases[3]["id"]]["reference"] == "unknown"
+    for case in cases:
+        case.pop("document_id")
+    assert _case_quality_summary(destination, plan, artifacts, "basic")[3] == {}
 
 
 @pytest.mark.parametrize("profile,timeout", [("unknown", 10), ("basic", 0)])

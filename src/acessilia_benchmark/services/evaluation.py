@@ -6,7 +6,7 @@ import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ..core.runs import load_plan, validate_predictions
+from ..core.runs import evaluation_binding, load_plan, validate_predictions
 from ..core.workspace import Workspace
 from ..io import digest, read, seal, write
 from ..processes import run_logged
@@ -62,6 +62,7 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
     if plan["evaluator"] is None:
         raise ValueError("Dataset sem referências; use evaluate --profile runtime.")
     hashes = validate_predictions(destination, plan)
+    binding = evaluation_binding(destination, plan, profile)
     repo, spec = evaluator(workspace, plan["dataset"])
     if not workspace.evaluation_python.is_file():
         raise ValueError("Ambiente do avaliador ausente; execute setup.")
@@ -116,14 +117,21 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
         },
         "command": command,
         "predictions_sha256": hashes,
+        "evaluation_binding": binding,
         "environment_lock_sha256": plan["environment_lock_sha256"],
         "started_at": datetime.now(UTC).isoformat(),
         "status": "running",
     }
     write(artifacts / "execution.json", metadata)
-    result = run_logged(
-        command, artifacts / "evaluator.log", cwd=artifacts, env=env, timeout=timeout
-    )
+    try:
+        result = run_logged(
+            command, artifacts / "evaluator.log", cwd=artifacts, env=env, timeout=timeout
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        metadata.update(status="failed", failure_kind="evaluator_launch", error=str(error))
+        write(artifacts / "execution.json", metadata)
+        seal(artifacts / "execution.json")
+        raise ValueError("Não foi possível iniciar o avaliador; consulte execution.json.") from error
     metadata.update(
         seconds=result.seconds, returncode=result.returncode, timed_out=result.timed_out
     )
@@ -133,6 +141,14 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
         if result.returncode == 0 and not result.timed_out and len(metric_files) == 1
         else "failed"
     )
+    if metadata["status"] == "failed":
+        metadata["failure_kind"] = (
+            "evaluator_timeout"
+            if result.timed_out
+            else "evaluator_process"
+            if result.returncode != 0
+            else "evaluator_output_invalid"
+        )
     write(artifacts / "execution.json", metadata)
     if metadata["status"] != "ok":
         seal(artifacts / "execution.json")
@@ -144,7 +160,7 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
         validate_metrics(artifacts, metrics)
         if profile == "full":
             validate_cdm(artifacts, metrics)
-        summarize(destination, plan, artifacts, metrics, profile)
+        summarize(destination, plan, artifacts, metrics, profile, evaluation_binding=binding)
         seal(artifacts / "summary.json")
         metadata["artifacts_sha256"] = {
             path.relative_to(artifacts).as_posix(): digest(path)
@@ -153,7 +169,7 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
         }
         write(artifacts / "execution.json", metadata)
     except (ValueError, OSError, KeyError) as error:
-        metadata.update(status="failed", error=str(error))
+        metadata.update(status="failed", failure_kind="evaluation_validation", error=str(error))
         write(artifacts / "execution.json", metadata)
         seal(artifacts / "execution.json")
         raise
