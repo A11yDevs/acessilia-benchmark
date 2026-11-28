@@ -83,7 +83,10 @@ inclui apenas uma inferência pelo nome do arquivo quando possível. A seleção
 comprova independência documental nem mede generalização para documentos inéditos.
 
 `compare` recusa diferenças de dataset, revisão, seleção, agrupamento,
-referências, avaliador, ambiente de avaliação ou cobertura. Calcula deltas com
+referências (incluindo o vínculo de cada caso à sua referência), avaliador,
+ambiente de avaliação ou cobertura. Também recusa comparação de qualidade se
+qualquer lado registrar scores para componentes que a referência marca como não
+aplicáveis. Calcula deltas com
 a direção correta: edit distance menor é melhor; TEDS, CDM e Overall maiores
 são melhores. `--tolerance 0.5` permite uma perda de até meio ponto na escala
 0–100. `--fail-on-regression` retorna código 1 quando encontra regressão de
@@ -91,11 +94,32 @@ qualidade. `--fail-on-processing-review` retorna código 1 quando qualquer lado
 tem avisos ou evidência insuficiente, permitindo bloquear gates sem diagnóstico
 confiável. Métricas ausentes não viram zero.
 
+Por padrão, `compare` imprime JSON. Para gerar também uma página HTML
+autocontida, com tabelas semânticas, gráfico de deltas, denominadores,
+resultados por grupo/caso e resultados por documento quando há `document_id`
+explícito, use `--html-output`:
+
+```bash
+uv run acessilia-benchmark compare baseline candidate --profile full \
+  --output ../reports/comparison.json \
+  --html-output ../reports/comparison.html
+```
+
+O HTML não carrega scripts, estilos ou dados de rede. O gráfico é acompanhado
+por uma tabela textual; estados incluem rótulo e valor, sem depender apenas de
+cor. `runtime` segue em seção própria e não se mistura com qualidade.
+
+As comparações por caso usam a página ou janela registrada no plano. Médias por
+documento são emitidas somente quando há `document_id` explícito; grupos
+inferidos pelo nome de arquivo não são tratados como documentos independentes.
+Os deltas por caso não alteram o Overall nem os agregados oficiais.
+
 O resultado se aplica à amostra escolhida; não é um aceite tune/holdout nem
 comprova generalização. Reserve documentos independentes para validação. O
 perfil `basic` não inclui CDM ou Overall. Rodadas `smoke` são fixtures e só
-podem ser comparadas com outras autoverificações. Relatórios antigos, anteriores
-aos selos de avaliação, não são aceitos pelo comparador atual.
+podem ser comparadas com outras autoverificações. Relatórios antigos sem vínculo
+entre plano, manifesto de previsões e referências precisam ser reavaliados antes
+de entrar em comparações.
 
 ## Retomar inferência
 

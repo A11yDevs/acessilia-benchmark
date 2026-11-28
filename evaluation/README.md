@@ -183,6 +183,13 @@ falha não classificada. O relatório não inclui texto bruto dos logs. Evidênc
 anteriores à classificação são contadas conservadoramente como falhas não
 classificadas, exceto o timeout final de processo que já era identificado.
 
+O catálogo de tarefas, unidades, escalas, denominadores e lacunas está em
+[Cobertura das métricas](../docs/metrics-coverage.md). `component_coverage` em
+`summary.json` distingue casos aplicáveis, pontuados, sem score e com previsão
+vazia. `case_metrics` preserva as observações na unidade do plano. Agrupamento
+por documento só é produzido para um `document_id` explícito; grupo de seleção
+é uma dimensão separada.
+
 ### Perfil `full`
 
 ```bash
@@ -233,8 +240,25 @@ Os relatórios ficam em `runs/<rodada>/<perfil>/`; runtime fica em
 `report.md` facilita a leitura. Os artefatos incluem plano,
 requisições, previsões, manifesto de hashes, configuração, logs e resultados do
 avaliador conforme as etapas executadas. Selos `.sha256` detectam alterações,
-mas não comprovam autoria. Planos antigos com schema 1 exigem nova preparação;
-relatórios históricos continuam legíveis.
+mas não comprovam autoria. Cada resumo de qualidade vincula o hash do plano, o
+manifesto de previsões, a revisão e os hashes das referências, a unidade, o
+avaliador, o perfil e o lock do ambiente. `compare` recusa relatórios sem esse
+vínculo ou copiados de outro plano, mesmo quando os arquivos Markdown são
+idênticos. Em caso de falha do avaliador, `execution.json` registra `failed` e
+não há `summary.json` de qualidade para comparar. Planos antigos com schema 1
+exigem nova preparação; relatórios anteriores ao vínculo precisam ser
+reavaliados antes de comparação.
+
+Para comparação visual offline, use `compare --html-output caminho.html`; o HTML
+é autocontido e inclui deltas agregados, por grupo, por caso e por documento com
+ID explícito, além dos denominadores e da proveniência. A tabela semântica
+repete os valores do gráfico e os estados usam texto, sem depender apenas de
+cor. `runtime` permanece separado da qualidade.
+
+O CI cobre `prepare`, `import-predictions`, `evaluate` e `compare` com dados,
+referências e previsões versionados e um avaliador determinístico de teste. Essa
+prova offline não baixa datasets, chama serviços, executa inferência real ou
+comprova qualidade do Acessilia.
 
 Revise cobertura, casos sem pares pontuados e blocos de maior erro. Atribua
 severidade conferindo imagem, referência e previsão. Os tempos incluem inicializar
