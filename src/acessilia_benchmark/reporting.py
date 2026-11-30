@@ -193,6 +193,7 @@ def _case_quality_summary(destination, plan, artifacts, profile):
     }
     case_metrics = {_case_id(case): {} for case in plan.get("cases", [])}
     case_details = {}
+    dataset = plan.get("dataset")
     prediction_aliases, image_aliases = _case_aliases(plan)
     references = {}
 
@@ -209,7 +210,7 @@ def _case_quality_summary(destination, plan, artifacts, profile):
         exists = prediction.is_file()
         empty = exists and not prediction.read_text(encoding="utf-8").strip()
         pages = _reference_pages(destination, case, load_reference)
-        applicability = _reference_applicability(pages, plan.get("dataset"))
+        applicability = _reference_applicability(pages, dataset)
         case_details[case_id] = {
             "prediction": "missing" if not exists else "empty" if empty else "present",
             "reference": "available" if pages is not None else "unknown",
@@ -247,6 +248,18 @@ def _case_quality_summary(destination, plan, artifacts, profile):
         for row in rows:
             if not isinstance(row, dict):
                 continue
+            if (
+                dataset == "drdocbench-dev"
+                and component == "text_block"
+                and row.get("gt_category_type") == "equation_isolated"
+                and row.get("pred_category_type")
+                not in ("equation_inline", "equation_isolated", "")
+            ):
+                # Dr.DocBench can move formula matches into its text results after matching.
+                case_id = _case_target(row.get("img_id", ""), prediction_aliases, image_aliases)
+                applicable = case_details[case_id]["applicable"]
+                if applicable is not None and applicable["display_formula"]:
+                    applicable["text_block"] = True
             row_metrics = row.get("metric")
             if not isinstance(row_metrics, dict):
                 continue

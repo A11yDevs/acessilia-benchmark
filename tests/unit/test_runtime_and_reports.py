@@ -459,6 +459,57 @@ def test_reference_coverage_follows_each_official_evaluator():
 
 
 @pytest.mark.parametrize(
+    "dataset,reference_category,pred_category,accepted",
+    [
+        ("drdocbench-dev", "equation_isolated", "text_block", True),
+        ("drdocbench-dev", "equation_isolated", "equation_inline", False),
+        ("drdocbench-dev", "table", "text_block", False),
+        ("omnidocbench", "equation_isolated", "text_block", False),
+    ],
+)
+def test_dr_formula_reclassified_as_text_uses_official_result_evidence(
+    tmp_path, dataset, reference_category, pred_category, accepted
+):
+    reference = tmp_path / "reference.json"
+    write(reference, [{"layout_dets": [{"category_type": reference_category, "order": 1}]}])
+    case = {
+        "id": "formula_page_1-1",
+        "prediction": "formula_page_1-1.md",
+        "references": [str(reference)],
+    }
+    plan = {
+        "dataset": dataset,
+        "cases": [case],
+        "reference_sha256": {str(reference): digest(reference)},
+    }
+    result = tmp_path / "basic/result"
+    img_id = "formula_page_1-1.jpg"
+    write(result / "benchmark_text_block_per_page_edit.json", {img_id: 0.25})
+    write(
+        result / "benchmark_text_block_result.json",
+        [
+            {
+                "img_id": img_id,
+                "gt_category_type": "equation_isolated",
+                "pred_category_type": pred_category,
+                "metric": {"Edit_dist": 0.25},
+            }
+        ],
+    )
+
+    coverage, _, cases, _ = _case_quality_summary(tmp_path, plan, tmp_path / "basic", "basic")
+
+    assert cases[case["id"]]["applicable"]["text_block"] is accepted
+    assert cases[case["id"]]["applicable"]["reading_order"] is (
+        dataset == "omnidocbench" and reference_category == "equation_isolated"
+    )
+    assert coverage["text_block"]["applicable_cases"] == int(accepted)
+    metric = coverage["text_block"]["metrics"]["Edit_dist"]
+    assert metric["scored_applicable_cases"] == int(accepted)
+    assert metric["unexpected_scored_cases"] == ([] if accepted else [case["id"]])
+
+
+@pytest.mark.parametrize(
     "profile,timeout", [("unknown", 10), ("basic", 0), ("basic", float("nan"))]
 )
 def test_invalid_evaluation_parameters_fail_before_creating_artifacts(workspace, profile, timeout):
