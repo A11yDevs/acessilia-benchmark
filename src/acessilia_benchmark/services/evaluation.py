@@ -138,12 +138,8 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
         seconds=result.seconds, returncode=result.returncode, timed_out=result.timed_out
     )
     metric_files = list((artifacts / "result").glob("*_metric_result.json"))
-    metadata["status"] = (
-        "ok"
-        if result.returncode == 0 and not result.timed_out and len(metric_files) == 1
-        else "failed"
-    )
-    if metadata["status"] == "failed":
+    if result.returncode != 0 or result.timed_out or len(metric_files) != 1:
+        metadata["status"] = "failed"
         metadata["failure_kind"] = (
             "evaluator_timeout"
             if result.timed_out
@@ -151,8 +147,7 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
             if result.returncode != 0
             else "evaluator_output_invalid"
         )
-    write(artifacts / "execution.json", metadata)
-    if metadata["status"] != "ok":
+        write(artifacts / "execution.json", metadata)
         seal(artifacts / "execution.json")
         raise ValueError(f"Avaliador falhou; consulte {artifacts / 'evaluator.log'}")
     try:
@@ -170,6 +165,7 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
             if path.name != "execution.json"
         }
         metadata["artifacts_sha256"]["report.html"] = digest(artifacts / "report.html")
+        metadata["status"] = "ok"
         write(artifacts / "execution.json", metadata)
     except (ValueError, OSError, KeyError) as error:
         metadata.update(status="failed", failure_kind="evaluation_validation", error=str(error))
@@ -184,6 +180,8 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
 
 
 def validate_metrics(artifacts, metrics):
+    if not isinstance(metrics, dict):
+        raise ValueError("Métricas oficiais inválidas: esperado um objeto JSON.")
     components = ("text_block", "table", "display_formula", "reading_order")
     for component in components:
         if not isinstance(metrics.get(component), dict) or not isinstance(
@@ -191,7 +189,12 @@ def validate_metrics(artifacts, metrics):
         ):
             raise ValueError(f"Métricas oficiais incompletas: {component}")
         files = list((artifacts / "result").glob(f"*_{component}_result.json"))
-        if len(files) != 1 or not isinstance(read(files[0]), list):
+        rows = read(files[0]) if len(files) == 1 else None
+        if not isinstance(rows, list) or any(
+            not isinstance(row, dict)
+            or (row.get("metric") is not None and not isinstance(row["metric"], dict))
+            for row in rows
+        ):
             raise ValueError(f"Pares de blocos oficiais ausentes/inválidos: {component}")
 
 

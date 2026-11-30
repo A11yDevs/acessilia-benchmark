@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from acessilia_benchmark.core.workspace import Workspace
-from acessilia_benchmark.io import digest, read, seal, write
+from acessilia_benchmark.io import digest, read, seal, verify_seal, write
 from acessilia_benchmark.processes import ProcessResult
 from acessilia_benchmark.services import evaluation
 
@@ -252,8 +252,16 @@ def test_import_rejects_a_missing_frozen_prediction(offline_workspace, monkeypat
     assert not (workspace.run_dir("missing-case") / "prediction-manifest.json").exists()
 
 
+@pytest.mark.parametrize(
+    "bad_output, expected_failure",
+    [
+        (None, "evaluator_process"),
+        ("metric", "evaluation_validation"),
+        ("table", "evaluation_validation"),
+    ],
+)
 def test_failed_evaluator_is_not_reported_as_quality(
-    offline_workspace, deterministic_evaluator, monkeypatch
+    offline_workspace, deterministic_evaluator, monkeypatch, bad_output, expected_failure
 ):
     workspace = offline_workspace
     _run_cli(monkeypatch, workspace, "prepare", "omnidocbench", "--run", "failed-eval")
@@ -270,6 +278,11 @@ def test_failed_evaluator_is_not_reported_as_quality(
     )
 
     def fail(command, log, **kwargs):
+        if bad_output is not None:
+            result = deterministic_evaluator(command, log, **kwargs)
+            path = Path(kwargs["cwd"]) / "result" / f"offline_{bad_output}_result.json"
+            write(path, [0])
+            return result
         Path(log).write_text("fixture evaluator failure\n", encoding="utf-8")
         return ProcessResult(1, 0.01, False)
 
@@ -278,6 +291,7 @@ def test_failed_evaluator_is_not_reported_as_quality(
         _run_cli(monkeypatch, workspace, "evaluate", "--run", "failed-eval", "--profile", "basic")
     assert error.value.code == 1
     artifacts = workspace.run_dir("failed-eval") / "basic"
+    verify_seal(artifacts / "execution.json")
     assert read(artifacts / "execution.json")["status"] == "failed"
-    assert read(artifacts / "execution.json")["failure_kind"] == "evaluator_process"
+    assert read(artifacts / "execution.json")["failure_kind"] == expected_failure
     assert not (artifacts / "summary.json").exists()
