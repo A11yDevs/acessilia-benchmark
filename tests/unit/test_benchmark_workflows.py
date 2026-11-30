@@ -7,7 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from acessilia_benchmark.core.runs import import_predictions, prepare, validate_predictions
+from acessilia_benchmark.core.runs import (
+    evaluation_binding,
+    import_predictions,
+    prepare,
+    validate_predictions,
+)
 from acessilia_benchmark.io import digest, read, seal, write
 from acessilia_benchmark.processes import ProcessResult
 from acessilia_benchmark.services import comparison, inference
@@ -28,33 +33,225 @@ def imported(workspace, name, dataset="omnidocbench", limit=0, window_size=1):
     return destination, plan
 
 
-def evaluated(workspace, name, *, limit=0, distance=0.1, teds=0.9):
-    destination, plan = imported(workspace, name, limit=limit)
+def evaluated(
+    workspace,
+    name,
+    *,
+    limit=0,
+    distance=0.1,
+    teds=0.9,
+    document_metrics=None,
+    source_hashes=None,
+    dataset="omnidocbench",
+):
+    destination, plan = imported(workspace, name, dataset=dataset, limit=limit)
     artifacts = destination / "basic"
-    write(
-        artifacts / "summary.json",
-        {
-            "profile": "basic",
-            "overall": None,
-            "overall_details": {"protocol": None},
-            "coverage": {"cases": len(plan["cases"])},
-            "metrics": {
-                "text_block": {"Edit_dist": {"ALL": distance}},
-                "table": {"TEDS": {"ALL": teds}},
-            },
+    binding = evaluation_binding(destination, plan, "basic", source_hashes=source_hashes)
+    summary = {
+        "profile": "basic",
+        "evaluation_binding": binding,
+        "overall": None,
+        "overall_details": {"protocol": None},
+        "coverage": {"cases": len(plan["cases"])},
+        "metrics": {
+            "text_block": {"Edit_dist": {"ALL": distance}},
+            "table": {"TEDS": {"ALL": teds}},
         },
-    )
+    }
+    if document_metrics is not None:
+        summary["document_metrics"] = document_metrics
+    write(artifacts / "summary.json", summary)
     seal(artifacts / "summary.json")
     write(
         artifacts / "execution.json",
         {
             "status": "ok",
+            "evaluation_binding": binding,
             "predictions_sha256": validate_predictions(destination, plan),
             "artifacts_sha256": {"summary.json": digest(artifacts / "summary.json")},
         },
     )
     seal(artifacts / "execution.json")
     return artifacts
+
+
+def test_comparison_rejects_a_sealed_evaluation_copied_from_another_plan(
+    workspace, dataset_factory
+):
+    dataset_factory()
+    artifacts = evaluated(workspace, "base")
+    evaluated(workspace, "candidate")
+    summary = read(artifacts / "summary.json")
+    execution = read(artifacts / "execution.json")
+    summary["evaluation_binding"]["reference_sha256"] = ["other-reference"]
+    execution["evaluation_binding"]["reference_sha256"] = ["other-reference"]
+    write(artifacts / "summary.json", summary)
+    seal(artifacts / "summary.json")
+    execution["artifacts_sha256"]["summary.json"] = digest(artifacts / "summary.json")
+    write(artifacts / "execution.json", execution)
+    seal(artifacts / "execution.json")
+
+    with pytest.raises(ValueError, match="vinculada ao plano"):
+        comparison.compare(workspace, "base", "candidate", "basic")
+
+
+def test_comparison_writes_self_contained_html(workspace, dataset_factory, tmp_path):
+    dataset_factory()
+    documents = {
+        "doc": {
+            "case_count": 2,
+            "metrics": {"text_block": {"Edit_dist": 0.1}},
+            "metric_coverage": {
+                "text_block": {
+                    "Edit_dist": {
+                        "applicable_cases": 2,
+                        "scored_applicable_cases": 1,
+                        "coverage": 0.5,
+                    }
+                }
+            },
+        }
+    }
+    evaluated(workspace, "base", document_metrics=documents)
+    evaluated(workspace, "candidate", distance=0.2, document_metrics=documents)
+    output = tmp_path / "comparison.html"
+    result = comparison.compare(workspace, "base", "candidate", "basic", html_output=output)
+    html = output.read_text(encoding="utf-8")
+    assert result["metrics"]["text_block/Edit_dist/ALL"]
+    assert 'role="img"' in html
+    assert "<table>" in html
+    assert "Cobertura documental por métrica" in html
+    assert "Casos no plano B/C" in html
+    assert "50.0% / 50.0%" in html
+    assert "Case" not in html
+    assert 'src="https://' not in html
+    assert 'href="https://' not in html
+
+
+@pytest.mark.parametrize("nest_html", [False, True])
+def test_comparison_rejects_overlapping_outputs_before_writing(
+    workspace, dataset_factory, tmp_path, nest_html
+):
+    dataset_factory()
+    evaluated(workspace, "base")
+    path = tmp_path / "report"
+    json_output = path if nest_html else path / "comparison.json"
+    html_output = path / "comparison.html" if nest_html else path
+    with pytest.raises(ValueError, match="se sobrepõem"):
+        comparison.compare(
+            workspace, "base", "base", "basic", output=json_output, html_output=html_output
+        )
+    assert not path.exists()
+
+
+def test_comparison_returns_document_metrics_for_both_runs(workspace, dataset_factory):
+    dataset_factory()
+    coverage = {
+        "text_block": {
+            "Edit_dist": {
+                "applicable_cases": 1,
+                "scored_applicable_cases": 1,
+                "coverage": 1.0,
+            }
+        }
+    }
+    base_documents = {
+        "doc": {
+            "case_count": 1,
+            "metrics": {"text_block": {"Edit_dist": 0.1}},
+            "metric_coverage": coverage,
+        }
+    }
+    candidate_documents = {
+        "doc": {
+            "case_count": 1,
+            "metrics": {"text_block": {"Edit_dist": 0.2}},
+            "metric_coverage": coverage,
+        }
+    }
+    evaluated(workspace, "base", document_metrics=base_documents)
+    evaluated(workspace, "candidate", document_metrics=candidate_documents)
+
+    result = comparison.compare(workspace, "base", "candidate", "basic")
+
+    assert result["document_metrics"] == {
+        "base": base_documents,
+        "candidate": candidate_documents,
+    }
+    assert result["metrics"]["document/doc/text_block/Edit_dist"]["candidate"] == 0.2
+
+
+def test_comparison_refuses_different_document_metric_coverage(workspace, dataset_factory):
+    dataset_factory()
+    base_documents = {
+        "doc": {
+            "case_count": 2,
+            "metrics": {"text_block": {"Edit_dist": 0.1}},
+            "metric_coverage": {
+                "text_block": {
+                    "Edit_dist": {
+                        "applicable_cases": 2,
+                        "scored_applicable_cases": 2,
+                        "coverage": 1.0,
+                    }
+                }
+            },
+        }
+    }
+    candidate_documents = {
+        "doc": {
+            "case_count": 2,
+            "metrics": {"text_block": {"Edit_dist": 0.1}},
+            "metric_coverage": {
+                "text_block": {
+                    "Edit_dist": {
+                        "applicable_cases": 2,
+                        "scored_applicable_cases": 1,
+                        "coverage": 0.5,
+                    }
+                }
+            },
+        }
+    }
+    evaluated(workspace, "base", document_metrics=base_documents)
+    evaluated(workspace, "candidate", document_metrics=candidate_documents)
+
+    with pytest.raises(ValueError, match="cobertura por documento"):
+        comparison.compare(workspace, "base", "candidate", "basic")
+
+
+def test_comparison_refuses_scores_with_unknown_references(workspace, monkeypatch):
+    plan = {
+        "dataset": "omnidocbench",
+        "dataset_revision": "r",
+        "fixture": False,
+        "window_size": 1,
+        "selection": None,
+        "evaluator": {"commit": "c"},
+        "environment_lock_sha256": "lock",
+        "input_sha256": {},
+        "reference_sha256": {},
+        "cases": [],
+    }
+    summary = {
+        "profile": "basic",
+        "coverage": {"cases": 0, "unique_pages": 0},
+        "metrics": {},
+        "component_coverage": {
+            "text_block": {
+                "metrics": {
+                    "Edit_dist": {
+                        "unexpected_scored_cases": [],
+                        "scored_unknown_reference_cases": ["unverified-case"],
+                    }
+                }
+            }
+        },
+    }
+    monkeypatch.setattr(comparison, "_load", lambda *_args: (plan, summary))
+
+    with pytest.raises(ValueError, match="referência desconhecida"):
+        comparison.compare(workspace, "base", "candidate", "basic")
 
 
 def test_comparison_detects_direction_and_percentage_point_tolerance(workspace, dataset_factory):
@@ -69,6 +266,73 @@ def test_comparison_detects_direction_and_percentage_point_tolerance(workspace, 
         comparison.compare(workspace, "base", "candidate", "basic", 2.01)["verdict"]
         == "no_regression"
     )
+
+
+def test_comparison_at_tolerance_boundary(workspace, dataset_factory):
+    dataset_factory()
+    evaluated(workspace, "base", teds=0.9)
+    evaluated(workspace, "candidate", teds=0.895)
+    result = comparison.compare(workspace, "base", "candidate", "basic", tolerance=0.5)
+    assert result["metrics"]["table/TEDS/ALL"]["gain_points"] == -0.5
+    assert result["verdict"] == "no_regression"
+
+
+def test_dr_comparison_checks_which_formulas_were_scored_as_text(workspace, dataset_factory):
+    dataset_factory("drdocbench-dev")
+    for name, index in (("base", 0), ("same-cohort", 0), ("different-cohort", 2)):
+        artifacts = evaluated(workspace, name, dataset="drdocbench-dev")
+        text_path = artifacts / "result/benchmark_text_block_result.json"
+        write(
+            text_path,
+            [
+                {
+                    "img_id": "document_page_2-2.jpg",
+                    "gt_idx": [index],
+                    "gt_category_type": "equation_isolated",
+                    "pred_category_type": "text_block",
+                }
+            ],
+        )
+        execution = read(artifacts / "execution.json")
+        execution["artifacts_sha256"][text_path.relative_to(artifacts).as_posix()] = digest(
+            text_path
+        )
+        write(artifacts / "execution.json", execution)
+        seal(artifacts / "execution.json")
+
+    assert (
+        comparison.compare(workspace, "base", "same-cohort", "basic")["verdict"] == "no_regression"
+    )
+    with pytest.raises(ValueError, match="fórmulas reclassificadas difere"):
+        comparison.compare(workspace, "base", "different-cohort", "basic")
+
+
+def test_comparison_uses_recorded_source_and_rejects_incompatible_versions(
+    workspace, dataset_factory, monkeypatch
+):
+    from acessilia_benchmark.core import runs
+
+    dataset_factory()
+    evaluated(workspace, "base")
+    evaluated(workspace, "candidate")
+
+    real_binding = runs.evaluation_binding
+
+    def changed_source(destination, plan, profile, *, source_hashes=None):
+        return real_binding(
+            destination,
+            plan,
+            profile,
+            source_hashes=source_hashes or {"services/evaluation.py": "different-version"},
+        )
+
+    monkeypatch.setattr(comparison, "evaluation_binding", changed_source)
+    assert comparison.compare(workspace, "base", "candidate", "basic")["verdict"] == "no_regression"
+    evaluated(
+        workspace, "new-version", source_hashes={"services/evaluation.py": "different-version"}
+    )
+    with pytest.raises(ValueError, match="Versões do código de avaliação"):
+        comparison.compare(workspace, "base", "new-version", "basic")
 
 
 @pytest.mark.parametrize("change", ["selection", "tamper", "missing_metric"])

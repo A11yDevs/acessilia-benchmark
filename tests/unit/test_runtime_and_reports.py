@@ -13,7 +13,9 @@ from acessilia_benchmark.core.scoring import compute_overall
 from acessilia_benchmark.io import digest, read, seal, write
 from acessilia_benchmark.processes import run_logged
 from acessilia_benchmark.reporting import (
+    _case_quality_summary,
     _failure_counts,
+    _reference_applicability,
     normalize_numbers,
     processing_assessment,
     summarize,
@@ -368,7 +370,162 @@ def test_fixture_report_never_claims_system_performance(tmp_path):
     assert read(tmp_path / "summary.json")["overall"] is None
 
 
-@pytest.mark.parametrize("profile,timeout", [("unknown", 10), ("basic", 0)])
+def test_document_metrics_require_explicit_stable_document_id(tmp_path):
+    destination = tmp_path / "run"
+    artifacts = destination / "basic"
+    result_dir = artifacts / "result"
+    cases = []
+    reference_hashes = {}
+    for page in (1, 2, 3, 4):
+        reference = tmp_path / f"reference-{page}.json"
+        if page < 3:
+            write(
+                reference,
+                [{"layout_dets": [{"category_type": "text_block", "order": 0, "text": "ref"}]}],
+            )
+            reference_hashes[str(reference)] = digest(reference)
+        elif page == 3:
+            write(
+                reference,
+                [{"layout_dets": [{"category_type": "table", "order": 0}]}],
+            )
+            reference_hashes[str(reference)] = digest(reference)
+        case_id = f"DOMAIN/document_page_{page}-{page}"
+        prediction = f"DOMAIN/document_page_{page}-{page}.md"
+        case = {
+            "id": case_id,
+            "prediction": prediction,
+            "images": [f"/fixture/page_{page}.jpg"],
+            "references": [str(reference)] if page < 4 else [],
+            "document_id": "document",
+        }
+        cases.append(case)
+        prediction_path = destination / "predictions" / prediction
+        prediction_path.parent.mkdir(parents=True, exist_ok=True)
+        prediction_path.write_text("predicted", encoding="utf-8")
+    write(
+        result_dir / "run_text_block_per_page_edit.json",
+        {
+            "document_page_1-1.png": 0.2,
+            "document_page_2-2.png": 0.4,
+            "document_page_3-3.png": 0.8,
+            "document_page_4-4.png": 1.0,
+        },
+    )
+    write(
+        result_dir / "run_table_result.json",
+        [{"img_id": "document_page_3-3.png", "metric": {"TEDS": -0.08766750060649975}}],
+    )
+    plan = {
+        "cases": cases,
+        "reference_sha256": reference_hashes,
+    }
+
+    coverage, case_metrics, case_coverage, documents = _case_quality_summary(
+        destination, plan, artifacts, "basic"
+    )
+
+    assert coverage["text_block"]["applicable_cases"] == 2
+    assert coverage["text_block"]["metrics"]["Edit_dist"]["unexpected_scored_cases"] == [
+        cases[2]["id"]
+    ]
+    assert coverage["text_block"]["metrics"]["Edit_dist"]["scored_unknown_reference_cases"] == [
+        cases[3]["id"]
+    ]
+    assert case_metrics[cases[0]["id"]]["text_block"]["Edit_dist"] == 0.2
+    assert documents["document"]["metrics"]["text_block"]["Edit_dist"] == pytest.approx(0.3)
+    assert documents["document"]["case_count"] == 4
+    assert documents["document"]["metrics"]["table"]["TEDS"] == pytest.approx(-0.08766750060649975)
+    assert documents["document"]["metric_coverage"]["text_block"]["Edit_dist"] == {
+        "applicable_cases": 2,
+        "scored_applicable_cases": 2,
+        "coverage": 1.0,
+    }
+    assert case_coverage[cases[3]["id"]]["reference"] == "unknown"
+    for case in cases:
+        case.pop("document_id")
+    assert _case_quality_summary(destination, plan, artifacts, "basic")[3] == {}
+
+
+def test_reference_coverage_follows_each_official_evaluator():
+    title = {"category_type": "title", "order": 1}
+    ignored = {"category_type": "table", "order": 2, "ignore": True}
+    table = {"category_type": "table", "order": 1}
+    assert _reference_applicability([{"layout_dets": [title, ignored]}], "omnidocbench") == {
+        "text_block": True,
+        "table": False,
+        "display_formula": False,
+        "reading_order": True,
+    }
+    assert _reference_applicability([{"layout_dets": [table]}], "omnidocbench")["reading_order"]
+    assert not _reference_applicability([{"layout_dets": [table]}], "drdocbench-dev")[
+        "reading_order"
+    ]
+
+
+@pytest.mark.parametrize(
+    "dataset,reference_category,pred_category,accepted",
+    [
+        ("drdocbench-dev", "equation_isolated", "text_block", True),
+        ("drdocbench-dev", "equation_isolated", "equation_inline", False),
+        ("drdocbench-dev", "table", "text_block", False),
+        ("omnidocbench", "equation_isolated", "text_block", False),
+    ],
+)
+def test_dr_formula_reclassified_as_text_uses_official_result_evidence(
+    tmp_path, dataset, reference_category, pred_category, accepted
+):
+    reference = tmp_path / ("ground-truth.json" if dataset == "omnidocbench" else "reference.json")
+    img_id = "formula_page_1-1.jpg"
+    write(
+        reference,
+        [
+            {
+                "layout_dets": [{"category_type": reference_category, "order": 1}],
+                "page_info": {"image_path": img_id},
+            }
+        ],
+    )
+    case = {
+        "id": "formula_page_1-1",
+        "prediction": "formula_page_1-1.md",
+        "images": [img_id],
+        "references": [str(reference)],
+    }
+    plan = {
+        "dataset": dataset,
+        "cases": [case],
+        "reference_sha256": {str(reference): digest(reference)},
+    }
+    result = tmp_path / "basic/result"
+    write(result / "benchmark_text_block_per_page_edit.json", {img_id: 0.25})
+    write(
+        result / "benchmark_text_block_result.json",
+        [
+            {
+                "img_id": img_id,
+                "gt_category_type": "equation_isolated",
+                "pred_category_type": pred_category,
+                "metric": {"Edit_dist": 0.25},
+            }
+        ],
+    )
+
+    coverage, _, cases, _ = _case_quality_summary(tmp_path, plan, tmp_path / "basic", "basic")
+
+    assert cases[case["id"]]["applicable"]["text_block"] is accepted
+    assert cases[case["id"]]["applicable"]["reading_order"] is (
+        dataset == "omnidocbench" and reference_category == "equation_isolated"
+    )
+    assert coverage["text_block"]["applicable_cases"] == int(accepted)
+    metric = coverage["text_block"]["metrics"]["Edit_dist"]
+    assert metric["scored_applicable_cases"] == int(accepted)
+    assert metric["unexpected_scored_cases"] == ([] if accepted else [case["id"]])
+
+
+@pytest.mark.parametrize(
+    "profile,timeout", [("unknown", 10), ("basic", 0), ("basic", float("nan"))]
+)
 def test_invalid_evaluation_parameters_fail_before_creating_artifacts(workspace, profile, timeout):
     with pytest.raises(ValueError):
         evaluate(workspace, "nonexistent", profile, timeout)

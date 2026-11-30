@@ -15,6 +15,23 @@ def test_omni_uses_official_page_average_not_block_or_whole_document():
     assert compute_overall(metrics) is None  # Never silently change weighting.
 
 
+def test_overall_preserves_negative_official_teds(tmp_path):
+    metrics = {
+        "text_block": {"all": {"Edit_dist": {"ALL_page_avg": 1.0}}},
+        "table": {"page": {"TEDS": {"ALL": -0.15}}},
+        "display_formula": {"page": {"CDM": {"ALL": 0.0}}},
+    }
+    assert compute_overall(metrics) == pytest.approx(-5)
+
+    cases = dr_artifacts(tmp_path)
+    write(
+        tmp_path / "result/sample_table_result.json",
+        [{"img_id": "b.jpg", "metric": {"TEDS": -0.15}}],
+    )
+    details = overall_details({}, "drdocbench-dev", "full", tmp_path, cases)
+    assert details["case_scores"]["b"]["components"]["table"] == pytest.approx(-15)
+
+
 @pytest.mark.parametrize("value", [True, False, -0.1, 1.01, 90, "0.9"])
 def test_invalid_units_and_booleans_are_rejected(value):
     with pytest.raises(ValueError):

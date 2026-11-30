@@ -2,9 +2,38 @@
 
 import json
 import math
+from collections import defaultdict
+from pathlib import PurePosixPath
 
-from ..core.runs import load_plan, validate_predictions
+from ..core.runs import evaluation_binding, load_plan, validate_predictions
+from ..core.scoring import dr_formula_scored_as_text
 from ..io import digest, local_path, read, verify_seal, write
+
+
+def _dr_reclassified_formulas(artifacts, artifact_hashes):
+    files = [
+        path
+        for filename in artifact_hashes
+        if (path := PurePosixPath(filename)).parent == PurePosixPath("result")
+        and path.name.endswith("_text_block_result.json")
+    ]
+    if len(files) != 1:
+        raise ValueError("Resultado de texto selado do Dr.DocBench ausente ou ambíguo.")
+    by_window = defaultdict(set)
+    for row in read(local_path(artifacts, files[0].as_posix())):
+        if not dr_formula_scored_as_text(row):
+            continue
+        indices = row.get("gt_idx")
+        image = row.get("img_id")
+        if (
+            not isinstance(image, str)
+            or not isinstance(indices, list)
+            or not indices
+            or any(type(index) is not int or index < 0 for index in indices)
+        ):
+            raise ValueError("Índices de referência inválidos nas fórmulas reclassificadas.")
+        by_window[image].update(indices)
+    return by_window
 
 
 def _load(workspace, name, profile):
@@ -29,7 +58,7 @@ def _load(workspace, name, profile):
         if timings != evidence["cases"]:
             raise ValueError("Tempos divergentes da inferência.")
     else:
-        validate_predictions(destination, plan)
+        prediction_hashes = validate_predictions(destination, plan)
         verify_seal(artifacts / "execution.json")
         execution = read(artifacts / "execution.json")
         if execution["status"] != "ok" or not execution.get("artifacts_sha256"):
@@ -37,27 +66,103 @@ def _load(workspace, name, profile):
         for filename, expected in execution["artifacts_sha256"].items():
             if digest(local_path(artifacts, filename)) != expected:
                 raise ValueError(f"Artefato de avaliação alterado: {filename}")
+        binding = execution.get("evaluation_binding") or {}
+        source_hashes = binding.get("benchmark_source_sha256")
+        if (
+            not source_hashes
+            or binding
+            != evaluation_binding(destination, plan, profile, source_hashes=source_hashes)
+            or summary.get("evaluation_binding") != binding
+        ):
+            raise ValueError(
+                "Avaliação não está vinculada ao plano, referências e manifesto desta rodada; "
+                "prepare uma nova rodada e reavalie as previsões."
+            )
         summary["evaluator_runtime"] = execution.get("runtime_versions")
-        if execution["predictions_sha256"] != validate_predictions(destination, plan):
+        if execution["predictions_sha256"] != prediction_hashes:
             raise ValueError("Avaliação pertence a outras previsões.")
+        if plan["dataset"] == "drdocbench-dev":
+            summary["reclassified_formulas"] = _dr_reclassified_formulas(
+                artifacts, execution["artifacts_sha256"]
+            )
     return plan, summary
 
 
 def _signature(plan):
     # Paths and run timestamps differ; content and exact case grouping must agree.
+    reference_hashes = plan["reference_sha256"]
+
+    def case_references(case, index):
+        return (
+            case.get("reference_index", index if plan["dataset"] == "omnidocbench" else None),
+            tuple(
+                reference_hashes.get(str(path), f"missing:{path}")
+                for path in case.get("references", [])
+            ),
+        )
+
     return {
         "dataset": plan["dataset"],
         "revision": plan["dataset_revision"],
         "fixture": plan["fixture"],
+        "unit": "page" if plan["dataset"] == "omnidocbench" else "window",
+        "window_size": plan["window_size"],
         "selection": plan.get("selection"),
         "evaluator": plan["evaluator"],
         "lock": plan["environment_lock_sha256"],
         "cases": sorted(
-            (case["id"], case["prediction"], tuple(plan["input_sha256"][p] for p in case["images"]))
-            for case in plan["cases"]
+            (
+                case["id"],
+                case["prediction"],
+                tuple(plan["input_sha256"][p] for p in case["images"]),
+                case.get("document_id"),
+                (case.get("selection_group") or {}).get("category"),
+                case_references(case, index),
+            )
+            for index, case in enumerate(plan["cases"])
         ),
-        "references": sorted(plan["reference_sha256"].values()),
+        "references": sorted(reference_hashes.values()),
     }
+
+
+def _unexpected_scored_cases(summary):
+    unexpected = []
+    coverage = summary.get("component_coverage", {})
+    if not isinstance(coverage, dict):
+        return unexpected
+    for component, component_details in coverage.items():
+        if not isinstance(component_details, dict):
+            continue
+        metrics = component_details.get("metrics", {})
+        if not isinstance(metrics, dict):
+            continue
+        for metric, details in metrics.items():
+            if not isinstance(details, dict):
+                continue
+            case_ids = details.get("unexpected_scored_cases", [])
+            if isinstance(case_ids, (list, tuple)):
+                unexpected.extend(f"{component}/{metric}/{case_id}" for case_id in case_ids)
+    return sorted(unexpected)
+
+
+def _scored_unknown_reference_cases(summary):
+    unknown = []
+    coverage = summary.get("component_coverage", {})
+    if not isinstance(coverage, dict):
+        return unknown
+    for component, component_details in coverage.items():
+        if not isinstance(component_details, dict):
+            continue
+        metrics = component_details.get("metrics", {})
+        if not isinstance(metrics, dict):
+            continue
+        for metric, details in metrics.items():
+            if not isinstance(details, dict):
+                continue
+            case_ids = details.get("scored_unknown_reference_cases", [])
+            if isinstance(case_ids, (list, tuple)):
+                unknown.extend(f"{component}/{metric}/{case_id}" for case_id in case_ids)
+    return sorted(unknown)
 
 
 def _metrics(summary):
@@ -99,6 +204,36 @@ def _metrics(summary):
                 if values_key in values:
                     raise ValueError(f"Métrica duplicada: {values_key}")
                 values[values_key] = values_tuple
+    for case_id, components in summary.get("case_metrics", {}).items():
+        for component, metrics in components.items():
+            for metric, value in metrics.items():
+                if value is not None and (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not math.isfinite(value)
+                ):
+                    raise ValueError(f"Métrica inválida: case/{case_id}/{component}/{metric}")
+                direction = -1 if metric == "Edit_dist" else 1
+                values[f"case/{case_id}/{component}/{metric}"] = (
+                    None if value is None else float(value),
+                    direction,
+                )
+    for document_id, details in summary.get("document_metrics", {}).items():
+        for component, metrics in details.get("metrics", {}).items():
+            for metric, value in metrics.items():
+                if value is not None and (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not math.isfinite(value)
+                ):
+                    raise ValueError(
+                        f"Métrica inválida: document/{document_id}/{component}/{metric}"
+                    )
+                direction = -1 if metric == "Edit_dist" else 1
+                values[f"document/{document_id}/{component}/{metric}"] = (
+                    None if value is None else float(value),
+                    direction,
+                )
     return values
 
 
@@ -113,7 +248,65 @@ def _selection_group_coverage(summary):
     return groups
 
 
-def compare(workspace, base, candidate, profile="full", tolerance=0.0, output=None):
+def _coverage_signature(summary):
+    return {
+        component: {
+            metric: {
+                "applicable_cases": details["applicable_cases"],
+                "scored_applicable_cases": metric_details["scored_applicable_cases"],
+                "unscored_applicable_cases": metric_details["unscored_applicable_cases"],
+            }
+            for metric, metric_details in details["metrics"].items()
+        }
+        for component, details in summary.get("component_coverage", {}).items()
+    }
+
+
+def _document_coverage_signature(summary):
+    return {
+        document_id: details.get("metric_coverage", {})
+        for document_id, details in summary.get("document_metrics", {}).items()
+    }
+
+
+def _case_highlights(metrics, tolerance, limit=5):
+    by_case = {}
+    for key, item in metrics.items():
+        if not key.startswith("case/"):
+            continue
+        case_id, component, metric = key.removeprefix("case/").rsplit("/", 2)
+        by_case.setdefault(case_id, {})[f"{component}/{metric}"] = item
+    ranked = []
+    for case_id, details in by_case.items():
+        gains = [
+            item["gain_points"] for item in details.values() if item.get("gain_points") is not None
+        ]
+        if gains:
+            ranked.append(
+                {
+                    "case_id": case_id,
+                    "mean_gain_points": sum(gains) / len(gains),
+                    "metrics": details,
+                }
+            )
+    regressions = sorted(
+        (item for item in ranked if item["mean_gain_points"] < -tolerance),
+        key=lambda item: (item["mean_gain_points"], item["case_id"]),
+    )[:limit]
+    improvements = sorted(
+        (item for item in ranked if item["mean_gain_points"] > tolerance),
+        key=lambda item: (-item["mean_gain_points"], item["case_id"]),
+    )[:limit]
+    return {
+        "aggregation": "unweighted_mean_of_finite_case_metric_gains",
+        "largest_regressions": regressions,
+        "largest_improvements": improvements,
+    }
+
+
+def compare(
+    workspace, base, candidate, profile="full", tolerance=0.0, output=None, html_output=None
+):
     if not math.isfinite(tolerance) or tolerance < 0:
         raise ValueError("Tolerância deve ser finita e >= 0.")
     left_plan, left = _load(workspace, base, profile)
@@ -125,7 +318,25 @@ def compare(workspace, base, candidate, profile="full", tolerance=0.0, output=No
     result = {
         "base": base,
         "candidate": candidate,
+        "dataset": left_plan["dataset"],
+        "dataset_revision": left_plan["dataset_revision"],
         "profile": profile,
+        "unit": "page" if left_plan["dataset"] == "omnidocbench" else "window",
+        "window_size": left_plan["window_size"],
+        "evaluator": left_plan["evaluator"],
+        "protocol": left.get("overall_details", {}).get("protocol"),
+        "component_coverage": {
+            "base": left.get("component_coverage", {}),
+            "candidate": right.get("component_coverage", {}),
+        },
+        "case_coverage": {
+            "base": left.get("case_coverage", {}),
+            "candidate": right.get("case_coverage", {}),
+        },
+        "document_metrics": {
+            "base": left.get("document_metrics", {}),
+            "candidate": right.get("document_metrics", {}),
+        },
         "fixture": left_plan["fixture"],
         "selection": left_plan.get("selection"),
         "tolerance": tolerance,
@@ -172,14 +383,57 @@ def compare(workspace, base, candidate, profile="full", tolerance=0.0, output=No
             for kind in sorted(base_failures.keys() | candidate_failures.keys())
         }
     if profile != "runtime":
-        if left["coverage"] != right["coverage"]:
+        unexpected = {
+            label: _unexpected_scored_cases(summary)
+            for label, summary in (("base", left), ("candidate", right))
+        }
+        if any(unexpected.values()):
+            details = "; ".join(
+                f"{label}: {', '.join(cases[:3])}" for label, cases in unexpected.items() if cases
+            )
+            raise ValueError(
+                "Scores inesperados para componentes não aplicáveis; "
+                f"comparação de qualidade recusada ({details})."
+            )
+        unknown_references = {
+            label: _scored_unknown_reference_cases(summary)
+            for label, summary in (("base", left), ("candidate", right))
+        }
+        if any(unknown_references.values()):
+            details = "; ".join(
+                f"{label}: {', '.join(cases[:3])}"
+                for label, cases in unknown_references.items()
+                if cases
+            )
+            raise ValueError(
+                "Scores em casos com referência desconhecida; "
+                f"comparação de qualidade recusada ({details})."
+            )
+        if (left["coverage"].get("cases"), left["coverage"].get("unique_pages")) != (
+            right["coverage"].get("cases"),
+            right["coverage"].get("unique_pages"),
+        ):
             raise ValueError("Cobertura pontuada difere; comparação de qualidade recusada.")
+        if left.get("reclassified_formulas") != right.get("reclassified_formulas"):
+            raise ValueError("Cobertura de fórmulas reclassificadas difere entre as rodadas.")
+        if _coverage_signature(left) != _coverage_signature(right):
+            raise ValueError("Denominadores/cobertura por componente diferem; comparação recusada.")
+        if _document_coverage_signature(left) != _document_coverage_signature(right):
+            raise ValueError("Denominadores/cobertura por documento diferem; comparação recusada.")
         if _selection_group_coverage(left) != _selection_group_coverage(right):
             raise ValueError("Cobertura de métricas por grupo de seleção difere.")
         if left["overall_details"]["protocol"] != right["overall_details"]["protocol"]:
             raise ValueError("Protocolos Overall diferentes.")
         if left.get("evaluator_runtime") != right.get("evaluator_runtime"):
             raise ValueError("Versões do ambiente de avaliação diferentes.")
+        source_hashes = left.get("evaluation_binding", {}).get("benchmark_source_sha256")
+        if source_hashes != right.get("evaluation_binding", {}).get("benchmark_source_sha256"):
+            raise ValueError("Versões do código de avaliação do Benchmark diferentes.")
+        result["evaluator_runtime"] = left.get("evaluator_runtime")
+        result["evaluation_bindings"] = {
+            "base": left.get("evaluation_binding"),
+            "candidate": right.get("evaluation_binding"),
+        }
         left_cases = left["overall_details"].get("case_scores", {})
         right_cases = right["overall_details"].get("case_scores", {})
         if {k: sorted(v["components"]) for k, v in left_cases.items()} != {
@@ -197,7 +451,11 @@ def compare(workspace, base, candidate, profile="full", tolerance=0.0, output=No
                 raise ValueError(f"Métrica perdeu/ganhou cobertura: {key}")
             delta = None if before is None else after - before
             # Overall is in percentage points; official component metrics are fractions.
-            gain = None if delta is None else delta * direction * (1 if key == "overall" else 100)
+            gain = (
+                None
+                if delta is None
+                else round(delta * direction * (1 if key == "overall" else 100), 12)
+            )
             result["metrics"][key] = {
                 "base": before,
                 "candidate": after,
@@ -206,14 +464,36 @@ def compare(workspace, base, candidate, profile="full", tolerance=0.0, output=No
             }
             if gain is not None and gain < -tolerance:
                 result["quality_regressions"].append(key)
+        result["case_highlights"] = _case_highlights(result["metrics"], tolerance)
         result["verdict"] = "regressed" if result["quality_regressions"] else "no_regression"
         result["scope"] = "Mesma amostra local; não é aceite tune/holdout nem ranking oficial."
     else:
+        result["case_highlights"] = {
+            "aggregation": "unweighted_mean_of_finite_case_metric_gains",
+            "largest_regressions": [],
+            "largest_improvements": [],
+        }
         result["verdict"] = "runtime_only"
         result["scope"] = "Inclui tentativas, falhas e retomadas; não avalia qualidade."
+    runs_root = (workspace.root / "runs").resolve()
     if output:
         output = output.expanduser().absolute()
-        if output.exists() or output.resolve().is_relative_to(workspace.root / "runs"):
+        if output.exists() or output.resolve().is_relative_to(runs_root):
             raise ValueError("Escolha um arquivo novo fora de runs/ para preservar as evidências.")
+    if html_output:
+        html_output = html_output.expanduser().absolute()
+        if html_output.exists() or html_output.resolve().is_relative_to(runs_root):
+            raise ValueError(
+                "Escolha um arquivo HTML novo fora de runs/ para preservar as evidências."
+            )
+    if output is not None and html_output is not None:
+        json_path, html_path = output.resolve(), html_output.resolve()
+        if json_path.is_relative_to(html_path) or html_path.is_relative_to(json_path):
+            raise ValueError("Os caminhos de saída de JSON e HTML se sobrepõem.")
+    if output:
         write(output, result)
+    if html_output:
+        from .visualization import write_comparison_html
+
+        write_comparison_html(html_output, result)
     return result

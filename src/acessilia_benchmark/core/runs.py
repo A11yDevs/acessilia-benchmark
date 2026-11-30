@@ -93,7 +93,10 @@ def prepare(
         shutil.copyfile(selection_source, destination / "selection.json")
         selection = manifest_identity(selection_manifest, destination / "selection.json")
     if dataset == "omnidocbench":
-        pages = [case.pop("reference_pages")[0] for case in cases]
+        pages = []
+        for reference_index, case in enumerate(cases):
+            case["reference_index"] = reference_index
+            pages.append(case.pop("reference_pages")[0])
         write(destination / "ground-truth.json", pages)
         references = [str(destination / "ground-truth.json")]
     else:
@@ -130,6 +133,16 @@ def prepare(
     return (destination, plan)
 
 
+def run_reference_hashes(destination, plan):
+    references = plan.get("reference_sha256", {})
+    if plan.get("dataset") == "omnidocbench" and references:
+        if len(references) != 1:
+            raise ValueError("O plano OmniDocBench deve selar uma única referência de avaliação.")
+        # Copied runs can retain the original absolute path in their sealed plan.
+        return {str(destination / "ground-truth.json"): next(iter(references.values()))}
+    return references
+
+
 def load_plan(workspace: Workspace, name):
     destination = workspace.run_dir(name)
     plan = read(destination / "plan.json")
@@ -149,8 +162,11 @@ def load_plan(workspace: Workspace, name):
         raise ValueError("A configuração do avaliador mudou desde a preparação.")
     if plan["environment_lock_sha256"] != digest(workspace.root / "evaluation/uv.lock"):
         raise ValueError("O lock Python mudou desde a preparação.")
-    for field in ("input_sha256", "reference_sha256"):
-        for path, expected in plan[field].items():
+    references = run_reference_hashes(destination, plan)
+    if plan["dataset"] == "omnidocbench" and not references:
+        raise ValueError("Referência OmniDocBench ausente do plano.")
+    for hashes in (plan["input_sha256"], references):
+        for path, expected in hashes.items():
             if not Path(path).is_file() or digest(Path(path)) != expected:
                 raise ValueError(f"Entrada/referência alterada: {path}")
     return (destination, plan)
@@ -219,6 +235,36 @@ def validate_predictions(destination, plan):
         if any(row["status"] != "ok" for row in evidence["cases"]):
             raise ValueError("Inferência contém falhas.")
     return hashes
+
+
+def evaluation_binding(destination, plan, profile, *, source_hashes=None):
+    """Bind a quality report to the exact frozen inputs that produced it."""
+    manifest_path = destination / "prediction-manifest.json"
+    verify_seal(manifest_path)
+    manifest = read(manifest_path)
+    if source_hashes is None:
+        source_root = Path(__file__).resolve().parents[1]
+        source_hashes = {
+            path.relative_to(source_root).as_posix(): digest(path)
+            for path in sorted(source_root.rglob("*.py"))
+        }
+    return {
+        "schema_version": 1,
+        "plan_sha256": digest(destination / "plan.json"),
+        "prediction_manifest_sha256": digest(manifest_path),
+        "dataset": plan["dataset"],
+        "dataset_revision": plan["dataset_revision"],
+        "selection": plan.get("selection"),
+        "unit": "page" if plan["dataset"] == "omnidocbench" else "window",
+        "window_size": plan["window_size"],
+        "case_ids": sorted(case["id"] for case in plan["cases"]),
+        "reference_sha256": sorted(plan["reference_sha256"].values()),
+        "evaluator": plan["evaluator"],
+        "benchmark_source_sha256": source_hashes,
+        "profile": profile,
+        "environment_lock_sha256": plan["environment_lock_sha256"],
+        "prediction_origin": manifest["origin"],
+    }
 
 
 def import_predictions(workspace, name, source, label):

@@ -50,10 +50,9 @@ não medem a distribuição conjunta de origem, idioma e layout, nem a
 representatividade dos resultados por categoria.
 
 As cotas iguais por desafio mantêm deliberadamente casos difíceis na amostra e
-alteram a composição natural do dataset. Portanto, o `Overall local` é a média
-sem pesos destas 80 páginas; não é uma estimativa do OmniDocBench completo, um
-holdout ou um resultado oficial. O manifesto registra para cada página o índice
-zero-based e o caminho exato no JSON original. O arquivo
+alteram a composição natural do dataset. O `Overall local` combina três
+agregados calculados nessa amostra, cada um com seu denominador. O manifesto
+registra para cada página o índice zero-based e o caminho exato no JSON original. O arquivo
 `selections/omnidocbench-80-mapping.csv` permite revisar os 80 vínculos. Execute
 a rodada completa:
 
@@ -83,19 +82,71 @@ inclui apenas uma inferência pelo nome do arquivo quando possível. A seleção
 comprova independência documental nem mede generalização para documentos inéditos.
 
 `compare` recusa diferenças de dataset, revisão, seleção, agrupamento,
-referências, avaliador, ambiente de avaliação ou cobertura. Calcula deltas com
+referências (incluindo o vínculo de cada caso à sua referência), avaliador,
+ambiente de avaliação ou cobertura. Comparações de qualidade também exigem a
+mesma versão registrada do código do Benchmark e recusam scores inesperados
+ou com referência desconhecida. É possível comparar ferramentas, versões e
+configurações de inferência diferentes sob o mesmo protocolo de avaliação.
+O comparador calcula deltas com
 a direção correta: edit distance menor é melhor; TEDS, CDM e Overall maiores
 são melhores. `--tolerance 0.5` permite uma perda de até meio ponto na escala
-0–100. `--fail-on-regression` retorna código 1 quando encontra regressão de
-qualidade. `--fail-on-processing-review` retorna código 1 quando qualquer lado
+0–100. `--fail-on-regression` retorna código 1 quando qualquer métrica comparada
+ultrapassa essa perda, inclusive por caso, grupo ou documento.
+`--fail-on-processing-review` retorna código 1 quando qualquer lado
 tem avisos ou evidência insuficiente, permitindo bloquear gates sem diagnóstico
 confiável. Métricas ausentes não viram zero.
+
+Por padrão, `compare` imprime JSON. Para gerar também uma página HTML
+autocontida, com tabelas semânticas, gráfico de deltas, denominadores,
+resultados por grupo/caso e resultados por documento quando há `document_id`
+explícito, use `--html-output`:
+
+```bash
+uv run acessilia-benchmark compare baseline candidate --profile full \
+  --output ../reports/comparison.json \
+  --html-output ../reports/comparison.html
+```
+
+O HTML não carrega scripts, estilos ou dados de rede. O gráfico é acompanhado
+por uma tabela textual; estados incluem rótulo e valor, sem depender apenas de
+cor. `runtime` segue em seção própria e não se mistura com qualidade.
+
+As comparações por caso usam a página ou janela registrada no plano. Médias por
+documento são emitidas somente quando há `document_id` explícito; grupos
+inferidos pelo nome de arquivo não são tratados como documentos independentes.
+Os deltas por caso não alteram o Overall nem os agregados oficiais.
 
 O resultado se aplica à amostra escolhida; não é um aceite tune/holdout nem
 comprova generalização. Reserve documentos independentes para validação. O
 perfil `basic` não inclui CDM ou Overall. Rodadas `smoke` são fixtures e só
-podem ser comparadas com outras autoverificações. Relatórios antigos, anteriores
-aos selos de avaliação, não são aceitos pelo comparador atual.
+podem ser comparadas com outras autoverificações. Para comparar previsões de
+relatórios anteriores ao vínculo entre plano, manifesto e referências, prepare
+novas rodadas com a mesma amostra e importe e avalie as previsões preservadas.
+Registre o rótulo de origem ao importar. Para autoverificações, rode `smoke` com
+um novo nome.
+
+## Comparar previsões importadas
+
+Com o snapshot e o avaliador já preparados, selecione os mesmos casos nas duas
+rodadas. Os diretórios de origem devem conter os Markdown previstos pelos planos.
+
+```bash
+uv run acessilia-benchmark prepare omnidocbench --run baseline --limit 10 --seed 42
+uv run acessilia-benchmark prepare omnidocbench --run candidate --limit 10 --seed 42
+uv run acessilia-benchmark import-predictions --run baseline --source ./outputs/base --label base-v1
+uv run acessilia-benchmark import-predictions --run candidate --source ./outputs/candidate --label candidate-v2
+uv run acessilia-benchmark evaluate --run baseline --profile basic
+uv run acessilia-benchmark evaluate --run candidate --profile basic
+uv run acessilia-benchmark compare baseline candidate --profile basic --html-output ../comparison.html
+```
+
+O teste offline executa esses quatro comandos com as duas rodadas de
+`tests/fixtures/offline_workflow` e um avaliador determinístico. Execute
+`uv run --no-sync pytest -q tests/unit/test_offline_workflow.py` após instalar
+as dependências de desenvolvimento. Na métrica de texto, o caso parcial passa
+de 0 para 0,5 de Edit distance (perda de 50 pontos), o incorreto e o vazio
+passam de 0 para 1 (perda de 100 pontos) e o caso correto fica em 0. A média
+por página da candidata é 0,625. Os valores são o contrato da fixture de teste.
 
 ## Retomar inferência
 

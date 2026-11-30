@@ -183,6 +183,20 @@ falha não classificada. O relatório não inclui texto bruto dos logs. Evidênc
 anteriores à classificação são contadas conservadoramente como falhas não
 classificadas, exceto o timeout final de processo que já era identificado.
 
+O catálogo de tarefas, unidades, escalas, denominadores e lacunas está em
+[Cobertura das métricas](../docs/metrics-coverage.md). `component_coverage` em
+`summary.json` distingue casos aplicáveis, pontuados, sem score e com previsão
+vazia. `case_metrics` preserva as observações na unidade do plano. Agrupamento
+por documento só é produzido para um `document_id` explícito; grupo de seleção
+é uma dimensão separada.
+
+O importador recebe um `.md` UTF-8 por caso, com o caminho relativo registrado em
+`plan.json` no campo `cases[].prediction`. Uma etapa externa de OCR, tabelas ou
+fórmulas pode gerar esses arquivos e ser comparada pelo componente correspondente
+em `summary.json`. Compare apenas métricas com referência para a etapa testada.
+Os avaliadores públicos continuam executando o parsing end-to-end da previsão.
+Use o conjunto de métricas por componente para interpretar saídas parciais.
+
 ### Perfil `full`
 
 ```bash
@@ -230,11 +244,29 @@ disponível não comprova posição em ranking.
 
 Os relatórios ficam em `runs/<rodada>/<perfil>/`; runtime fica em
 `runs/<rodada>/runtime-report/`. `summary.json` contém dados estruturados e
-`report.md` facilita a leitura. Os artefatos incluem plano,
+`report.html` mostra agregados, cobertura e melhores e piores casos por métrica.
+`report.md` inclui amostras de erros com referência e previsão. Os artefatos incluem plano,
 requisições, previsões, manifesto de hashes, configuração, logs e resultados do
 avaliador conforme as etapas executadas. Selos `.sha256` detectam alterações,
-mas não comprovam autoria. Planos antigos com schema 1 exigem nova preparação;
-relatórios históricos continuam legíveis.
+mas não comprovam autoria. Cada resumo de qualidade vincula o hash do plano, o
+manifesto de previsões, a revisão e os hashes das referências, a unidade, o
+avaliador, o perfil, o código do Benchmark e o lock do ambiente. `compare` recusa relatórios sem esse
+vínculo ou copiados de outro plano, mesmo quando os arquivos Markdown são
+idênticos. Em caso de falha do avaliador, `execution.json` registra `failed` e
+não há `summary.json` de qualidade para comparar. Planos antigos com schema 1
+exigem nova preparação. Para recuperar previsões de relatórios anteriores ao
+vínculo, importe os Markdown preservados em novas rodadas com a mesma amostra.
+
+Para comparação visual offline, use `compare --html-output caminho.html`; o HTML
+é autocontido e inclui deltas agregados, por grupo, por caso e por documento com
+ID explícito, além dos denominadores e da proveniência. A tabela semântica
+repete os valores do gráfico e os estados usam texto, sem depender apenas de
+cor. `runtime` permanece separado da qualidade.
+
+O CI cobre `prepare`, `import-predictions`, `evaluate` e `compare` com dados,
+referências e previsões versionados e um avaliador determinístico de teste. Essa
+prova offline não baixa datasets, chama serviços, executa inferência real ou
+comprova qualidade do Acessilia.
 
 Revise cobertura, casos sem pares pontuados e blocos de maior erro. Atribua
 severidade conferindo imagem, referência e previsão. Os tempos incluem inicializar

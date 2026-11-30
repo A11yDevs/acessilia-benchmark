@@ -1,0 +1,34 @@
+[
+  {
+    "page_info": {"image_path": "pages/page-0.png", "page_attribute": {"data_source": "fixture"}},
+    "layout_dets": [
+      {"category_type": "text_block", "order": 0, "text": "reference-0"},
+      {"category_type": "table", "order": 1, "text": "table-0"},
+      {"category_type": "equation_isolated", "order": 2, "text": "x_0"}
+    ]
+  },
+  {
+    "page_info": {"image_path": "pages/page-1.png", "page_attribute": {"data_source": "fixture"}},
+    "layout_dets": [
+      {"category_type": "text_block", "order": 0, "text": "reference-1"},
+      {"category_type": "table", "order": 1, "text": "table-1"},
+      {"category_type": "equation_isolated", "order": 2, "text": "x_1"}
+    ]
+  },
+  {
+    "page_info": {"image_path": "pages/page-2.png", "page_attribute": {"data_source": "fixture"}},
+    "layout_dets": [
+      {"category_type": "text_block", "order": 0, "text": "reference-2"},
+      {"category_type": "table", "order": 1, "text": "table-2"},
+      {"category_type": "equation_isolated", "order": 2, "text": "x_2"}
+    ]
+  },
+  {
+    "page_info": {"image_path": "pages/page-3.png", "page_attribute": {"data_source": "fixture"}},
+    "layout_dets": [
+      {"category_type": "text_block", "order": 0, "text": "reference-3"},
+      {"category_type": "table", "order": 1, "text": "table-3"},
+      {"category_type": "equation_isolated", "order": 2, "text": "x_3"}
+    ]
+  }
+]

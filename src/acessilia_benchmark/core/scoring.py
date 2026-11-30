@@ -11,7 +11,14 @@ OMNI_SOURCE = "OmniDocBench/src/runtime/eval_report.py::build_notebook_metric_su
 DR_SOURCE = "https://huggingface.co/datasets/2077AIDataFoundation/DrDocBench#supported-tasks"
 
 
-def unit_score(value, name):
+def dr_formula_scored_as_text(row):
+    """Identify formula matches redirected to the pinned Dr.DocBench text result."""
+    return row.get("gt_category_type") == "equation_isolated" and row.get(
+        "pred_category_type"
+    ) not in ("equation_inline", "equation_isolated", "")
+
+
+def unit_score(value, name, *, minimum=0):
     """Evaluator JSON uses fractions, never infer percentage units from magnitude."""
     if value is None or (
         isinstance(value, str) and value.lower() in {"nan", "infinity", "-infinity"}
@@ -21,8 +28,8 @@ def unit_score(value, name):
         raise ValueError(f"Métrica inválida: {name}={value!r}")
     if not math.isfinite(value):
         return None
-    if not 0 <= value <= 1:
-        raise ValueError(f"Métrica fora de [0,1]: {name}={value}")
+    if not minimum <= value <= 1:
+        raise ValueError(f"Métrica fora de [{minimum},1]: {name}={value}")
     return float(value)
 
 
@@ -42,11 +49,14 @@ def omni_components(metrics):
         "table_teds": ("table", "page", "TEDS", "ALL"),
         "formula_cdm": ("display_formula", "page", "CDM", "ALL"),
     }
-    return {key: unit_score(metric_at(metrics, *path), key) for key, path in paths.items()}
+    return {
+        key: unit_score(metric_at(metrics, *path), key, minimum=-1 if key == "table_teds" else 0)
+        for key, path in paths.items()
+    }
 
 
 def compute_overall(metrics):
-    """OmniDocBench notebook aggregate (0–100); None when a required component is absent."""
+    """OmniDocBench notebook aggregate; None when a required component is absent."""
     if not isinstance(metrics, dict):
         return None
     parts = omni_components(metrics)
@@ -92,7 +102,11 @@ def dr_case_scores(artifacts, cases):
             key = Path(str(row["img_id"])).stem
             if key not in expected:
                 raise ValueError(f"Janela inesperada: {row['img_id']}")
-            value = unit_score(row.get("metric", {}).get(metric), f"{component}/{metric}")
+            value = unit_score(
+                row.get("metric", {}).get(metric),
+                f"{component}/{metric}",
+                minimum=-1 if metric == "TEDS" else 0,
+            )
             if value is None:
                 raise ValueError(f"Métrica ausente/não finita em bloco pontuado: {component}/{key}")
             grouped[key].append(value)
@@ -105,7 +119,11 @@ def dr_case_scores(artifacts, cases):
 
 
 def overall_details(metrics, dataset, profile, artifacts, cases):
-    details = {"value": None, "scale": "0–100", "leaderboard_comparable": False}
+    details = {
+        "value": None,
+        "scale": "0–100 nominal; pode ser negativo quando TEDS é negativo",
+        "leaderboard_comparable": False,
+    }
     if profile != "full":
         return dict(details, protocol=None, reason="Perfil basic não calcula CDM; use full.")
     if dataset == "omnidocbench":
