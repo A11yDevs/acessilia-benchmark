@@ -11,7 +11,7 @@ from acessilia_benchmark.core.runs import (
     validate_predictions,
 )
 from acessilia_benchmark.core.sampling import ordered_cases
-from acessilia_benchmark.io import local_path, read, write
+from acessilia_benchmark.io import local_path, read, seal, write
 
 
 def test_dataset_integrity_and_equal_length_corruption(workspace, dataset_factory):
@@ -84,6 +84,21 @@ def test_modified_dependencies_or_data_are_rejected(workspace, dataset_factory, 
     path.write_text("changed", encoding="utf-8")
     with pytest.raises(ValueError):
         load_plan(workspace, "round")
+
+
+def test_copied_omni_plan_checks_the_reference_the_evaluator_will_read(workspace, dataset_factory):
+    dataset_factory()
+    original, original_plan = prepare(workspace, "omnidocbench", "original", workspace.data, 1, 42)
+    copy, copied_plan = prepare(workspace, "omnidocbench", "copy", workspace.data, 1, 42)
+    copied_plan["reference_sha256"] = original_plan["reference_sha256"]
+    write(copy / "plan.json", copied_plan)
+    seal(copy / "plan.json")
+    load_plan(workspace, "copy")
+
+    (copy / "ground-truth.json").write_text("[]", encoding="utf-8")
+    load_plan(workspace, original.name)
+    with pytest.raises(ValueError, match="Entrada/referência alterada"):
+        load_plan(workspace, "copy")
 
 
 def test_missing_extra_and_empty_outputs_are_distinguished(tmp_path):

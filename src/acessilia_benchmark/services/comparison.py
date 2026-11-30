@@ -2,9 +2,38 @@
 
 import json
 import math
+from collections import defaultdict
+from pathlib import PurePosixPath
 
 from ..core.runs import evaluation_binding, load_plan, validate_predictions
+from ..core.scoring import dr_formula_scored_as_text
 from ..io import digest, local_path, read, verify_seal, write
+
+
+def _dr_reclassified_formulas(artifacts, artifact_hashes):
+    files = [
+        path
+        for filename in artifact_hashes
+        if (path := PurePosixPath(filename)).parent == PurePosixPath("result")
+        and path.name.endswith("_text_block_result.json")
+    ]
+    if len(files) != 1:
+        raise ValueError("Resultado de texto selado do Dr.DocBench ausente ou ambíguo.")
+    by_window = defaultdict(set)
+    for row in read(local_path(artifacts, files[0].as_posix())):
+        if not dr_formula_scored_as_text(row):
+            continue
+        indices = row.get("gt_idx")
+        image = row.get("img_id")
+        if (
+            not isinstance(image, str)
+            or not isinstance(indices, list)
+            or not indices
+            or any(type(index) is not int or index < 0 for index in indices)
+        ):
+            raise ValueError("Índices de referência inválidos nas fórmulas reclassificadas.")
+        by_window[image].update(indices)
+    return by_window
 
 
 def _load(workspace, name, profile):
@@ -52,6 +81,10 @@ def _load(workspace, name, profile):
         summary["evaluator_runtime"] = execution.get("runtime_versions")
         if execution["predictions_sha256"] != prediction_hashes:
             raise ValueError("Avaliação pertence a outras previsões.")
+        if plan["dataset"] == "drdocbench-dev":
+            summary["reclassified_formulas"] = _dr_reclassified_formulas(
+                artifacts, execution["artifacts_sha256"]
+            )
     return plan, summary
 
 
@@ -59,9 +92,9 @@ def _signature(plan):
     # Paths and run timestamps differ; content and exact case grouping must agree.
     reference_hashes = plan["reference_sha256"]
 
-    def case_references(case):
+    def case_references(case, index):
         return (
-            case.get("reference_index"),
+            case.get("reference_index", index if plan["dataset"] == "omnidocbench" else None),
             tuple(
                 reference_hashes.get(str(path), f"missing:{path}")
                 for path in case.get("references", [])
@@ -84,9 +117,9 @@ def _signature(plan):
                 tuple(plan["input_sha256"][p] for p in case["images"]),
                 case.get("document_id"),
                 (case.get("selection_group") or {}).get("category"),
-                case_references(case),
+                case_references(case, index),
             )
-            for case in plan["cases"]
+            for index, case in enumerate(plan["cases"])
         ),
         "references": sorted(reference_hashes.values()),
     }
@@ -381,6 +414,8 @@ def compare(
             right["coverage"].get("unique_pages"),
         ):
             raise ValueError("Cobertura pontuada difere; comparação de qualidade recusada.")
+        if left.get("reclassified_formulas") != right.get("reclassified_formulas"):
+            raise ValueError("Cobertura de fórmulas reclassificadas difere entre as rodadas.")
         if _coverage_signature(left) != _coverage_signature(right):
             raise ValueError("Denominadores/cobertura por componente diferem; comparação recusada.")
         if _document_coverage_signature(left) != _document_coverage_signature(right):
@@ -440,18 +475,21 @@ def compare(
         }
         result["verdict"] = "runtime_only"
         result["scope"] = "Inclui tentativas, falhas e retomadas; não avalia qualidade."
+    runs_root = (workspace.root / "runs").resolve()
     if output:
         output = output.expanduser().absolute()
-        if output.exists() or output.resolve().is_relative_to(workspace.root / "runs"):
+        if output.exists() or output.resolve().is_relative_to(runs_root):
             raise ValueError("Escolha um arquivo novo fora de runs/ para preservar as evidências.")
     if html_output:
         html_output = html_output.expanduser().absolute()
-        if html_output.exists() or html_output.resolve().is_relative_to(workspace.root / "runs"):
+        if html_output.exists() or html_output.resolve().is_relative_to(runs_root):
             raise ValueError(
                 "Escolha um arquivo HTML novo fora de runs/ para preservar as evidências."
             )
-    if output is not None and html_output is not None and output.resolve() == html_output.resolve():
-        raise ValueError("JSON e HTML precisam usar caminhos de saída diferentes.")
+    if output is not None and html_output is not None:
+        json_path, html_path = output.resolve(), html_output.resolve()
+        if json_path.is_relative_to(html_path) or html_path.is_relative_to(json_path):
+            raise ValueError("Os caminhos de saída de JSON e HTML se sobrepõem.")
     if output:
         write(output, result)
     if html_output:

@@ -284,7 +284,7 @@ def _score_meter(value, maximum):
 def render_evaluation_html(summary, plan):
     heading = f"Avaliação de {plan['dataset']}"
     global_rows = [(key, _score_meter(value, 1)) for key, value in _score_rows(summary["metrics"])]
-    global_rows.insert(0, ("Overall local (0–100)", _score_meter(summary["overall"], 100)))
+    global_rows.insert(0, ("Overall local (0–100 nominal)", _score_meter(summary["overall"], 100)))
     cases = summary["case_coverage"]
     scores = summary["case_metrics"]
     rankings = {}

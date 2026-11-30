@@ -9,11 +9,11 @@ medidas de acessibilidade. Um valor ausente permanece ausente; não vira zero.
 | Tarefa | Dataset e unidade | Métrica | Escala e direção | Agregação / denominador | Perfil |
 | --- | --- | --- | --- | --- | --- |
 | Texto | OmniDocBench, página; Dr.DocBench dev, janela de 1 ou 2 páginas | Edit distance normalizada | Fração 0–1; menor é melhor | Saída oficial por página/janela; a cobertura por componente compara casos aplicáveis anotados com casos que receberam score | `basic`, `full` |
-| Tabela | OmniDocBench, página; Dr.DocBench dev, janela | TEDS e Edit distance | Fração 0–1; TEDS maior e distância menor são melhores | TEDS por bloco/tabela segundo o avaliador; relatório também expõe cobertura por caso | `basic`, `full` |
+| Tabela | OmniDocBench, página; Dr.DocBench dev, janela | TEDS e Edit distance | TEDS de −1 a 1, maior é melhor; Edit distance de 0 a 1, menor é melhor | TEDS por bloco/tabela segundo o avaliador; relatório também expõe cobertura por caso | `basic`, `full` |
 | Fórmula | OmniDocBench, página; Dr.DocBench dev, janela | Edit distance normalizada e CDM | Fração 0–1; distância menor e CDM maior são melhores | Edit distance conforme saída oficial; CDM compara fórmulas renderizadas. O denominador é o conjunto de fórmulas aplicáveis e efetivamente pontuadas | Edit distance em `basic` e `full`; CDM apenas em `full` |
 | Ordem de leitura | OmniDocBench, página; Dr.DocBench dev, janela | Edit distance normalizada | Fração 0–1; menor é melhor | Saída oficial por página/janela; não faz parte do Overall Omni. Entra no Overall local Dr quando há score disponível | `basic`, `full` |
-| Overall local OmniDocBench | OmniDocBench, página | `(1 − texto ED + tabela TEDS + fórmula CDM) / 3 × 100` | 0–100; maior é melhor | Média de três componentes oficiais; exige todos finitos. Ordem de leitura fica fora deste protocolo | `full` |
-| Overall local Dr.DocBench dev | Dr.DocBench dev, janela configurada | Média dos componentes disponíveis por janela, seguida da média das janelas pontuáveis | 0–100; maior é melhor | Texto e ordem usam `(1 − ED) × 100`; TEDS e CDM são médias por bloco. Janela de duas páginas não equivale à unidade oficial de página individual | `full` |
+| Overall local OmniDocBench | OmniDocBench, página | `(1 − texto ED + tabela TEDS + fórmula CDM) / 3 × 100` | 0–100 nominal; maior é melhor | Média de três componentes oficiais; exige todos finitos. Ordem de leitura fica fora deste protocolo | `full` |
+| Overall local Dr.DocBench dev | Dr.DocBench dev, janela configurada | Média dos componentes disponíveis por janela, seguida da média das janelas pontuáveis | 0–100 nominal; maior é melhor | Texto e ordem usam `(1 − ED) × 100`; TEDS e CDM são médias por bloco. Janela de duas páginas não equivale à unidade oficial de página individual | `full` |
 | Execução | Dr.DocBench test e inferências registradas | duração, p50/p95, falhas, timeouts, sucesso e vazão | Unidades descritas no relatório; menor duração/falhas e maior sucesso/vazão costumam ser preferíveis | Tentativas e páginas/janelas de inferência; sem referências e sem score de qualidade | `runtime` |
 
 Os valores agregados seguem as saídas dos avaliadores fixados no catálogo; o
@@ -26,6 +26,12 @@ não altera os denominadores ou o Overall oficial. A associação a documentos s
 inferidos de arquivo não provam independência documental. As médias documentais
 incluem somente casos com referência conhecida e componente aplicável; o campo
 `metric_coverage` informa denominador, contagem pontuada e cobertura por métrica.
+
+Os avaliadores calculam TEDS como 1 menos a distância de edição entre árvores
+dividida pelo maior número de nós. Quando a distância excede esse denominador,
+o TEDS pode ser negativo. O Benchmark preserva esse valor, inclusive nas
+médias, no Overall e na comparação. Grupos da seleção usam a mesma
+aplicabilidade e os mesmos scores por caso exibidos na cobertura geral.
 
 `unexpected_scored_cases` identifica scores em componentes que uma referência
 disponível marca como não aplicáveis. Scores com referência desconhecida são

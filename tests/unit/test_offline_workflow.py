@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from acessilia_benchmark.core.workspace import Workspace
-from acessilia_benchmark.io import digest, read, write
+from acessilia_benchmark.io import digest, read, seal, write
 from acessilia_benchmark.processes import ProcessResult
 from acessilia_benchmark.services import evaluation
 
@@ -157,8 +157,9 @@ def _run_cli(monkeypatch, workspace: Workspace, *args):
     cli.main()
 
 
+@pytest.mark.parametrize("legacy_candidate", [False, True])
 def test_four_cli_commands_are_reproducible_without_network_or_inference(
-    offline_workspace, deterministic_evaluator, monkeypatch, tmp_path
+    offline_workspace, deterministic_evaluator, monkeypatch, tmp_path, legacy_candidate
 ):
     workspace = offline_workspace
     base_source = FIXTURE / "predictions/base"
@@ -166,6 +167,15 @@ def test_four_cli_commands_are_reproducible_without_network_or_inference(
 
     for name, source in (("offline-base", base_source), ("offline-candidate", candidate_source)):
         _run_cli(monkeypatch, workspace, "prepare", "omnidocbench", "--run", name)
+        if legacy_candidate and name == "offline-candidate":
+            plan_path = workspace.run_dir(name) / "plan.json"
+            plan = read(plan_path)
+            for case in plan["cases"]:
+                del case["reference_index"]
+            original = workspace.run_dir("offline-base") / "ground-truth.json"
+            plan["reference_sha256"] = {str(original): digest(original)}
+            write(plan_path, plan)
+            seal(plan_path)
         _run_cli(
             monkeypatch,
             workspace,

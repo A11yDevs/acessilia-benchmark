@@ -412,6 +412,10 @@ def test_document_metrics_require_explicit_stable_document_id(tmp_path):
             "document_page_4-4.png": 1.0,
         },
     )
+    write(
+        result_dir / "run_table_result.json",
+        [{"img_id": "document_page_3-3.png", "metric": {"TEDS": -0.08766750060649975}}],
+    )
     plan = {
         "cases": cases,
         "reference_sha256": reference_hashes,
@@ -431,6 +435,7 @@ def test_document_metrics_require_explicit_stable_document_id(tmp_path):
     assert case_metrics[cases[0]["id"]]["text_block"]["Edit_dist"] == 0.2
     assert documents["document"]["metrics"]["text_block"]["Edit_dist"] == pytest.approx(0.3)
     assert documents["document"]["case_count"] == 4
+    assert documents["document"]["metrics"]["table"]["TEDS"] == pytest.approx(-0.08766750060649975)
     assert documents["document"]["metric_coverage"]["text_block"]["Edit_dist"] == {
         "applicable_cases": 2,
         "scored_applicable_cases": 2,
@@ -470,11 +475,21 @@ def test_reference_coverage_follows_each_official_evaluator():
 def test_dr_formula_reclassified_as_text_uses_official_result_evidence(
     tmp_path, dataset, reference_category, pred_category, accepted
 ):
-    reference = tmp_path / "reference.json"
-    write(reference, [{"layout_dets": [{"category_type": reference_category, "order": 1}]}])
+    reference = tmp_path / ("ground-truth.json" if dataset == "omnidocbench" else "reference.json")
+    img_id = "formula_page_1-1.jpg"
+    write(
+        reference,
+        [
+            {
+                "layout_dets": [{"category_type": reference_category, "order": 1}],
+                "page_info": {"image_path": img_id},
+            }
+        ],
+    )
     case = {
         "id": "formula_page_1-1",
         "prediction": "formula_page_1-1.md",
+        "images": [img_id],
         "references": [str(reference)],
     }
     plan = {
@@ -483,7 +498,6 @@ def test_dr_formula_reclassified_as_text_uses_official_result_evidence(
         "reference_sha256": {str(reference): digest(reference)},
     }
     result = tmp_path / "basic/result"
-    img_id = "formula_page_1-1.jpg"
     write(result / "benchmark_text_block_per_page_edit.json", {img_id: 0.25})
     write(
         result / "benchmark_text_block_result.json",

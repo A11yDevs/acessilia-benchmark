@@ -8,7 +8,8 @@ from pathlib import Path
 from statistics import mean
 from urllib.parse import quote
 
-from .core.scoring import overall_details, unit_score
+from .core.runs import run_reference_hashes
+from .core.scoring import dr_formula_scored_as_text, overall_details, unit_score
 from .io import digest, local_path, read, write
 from .services.visualization import render_evaluation_html
 
@@ -114,12 +115,25 @@ def processing_assessment(
     return {"status": status, "cases": cases, "origin": origin}
 
 
-def _reference_pages(destination, case, load_reference):
+def _reference_pages(destination, case, load_reference, dataset, case_index):
     """Load reference records for the case when the frozen plan identifies them."""
-    if type(case.get("reference_index")) is int:
+    if dataset == "omnidocbench":
         pages = load_reference(destination / "ground-truth.json")
-        index = case["reference_index"]
-        return [pages[index]] if pages is not None and 0 <= index < len(pages) else None
+        # Before reference_index existed, prepare wrote pages in sealed plan order.
+        index = case.get("reference_index", case_index)
+        if pages is None or type(index) is not int or not 0 <= index < len(pages):
+            return None
+        page = pages[index]
+        info = page.get("page_info") if isinstance(page, dict) else None
+        image = info.get("image_path") if isinstance(info, dict) else None
+        images = case.get("images", [])
+        if (
+            not isinstance(image, str)
+            or len(images) != 1
+            or Path(image).name != Path(images[0]).name
+        ):
+            return None
+        return [page]
     references = case.get("references")
     if isinstance(references, list) and references:
         pages = []
@@ -196,20 +210,21 @@ def _case_quality_summary(destination, plan, artifacts, profile):
     dataset = plan.get("dataset")
     prediction_aliases, image_aliases = _case_aliases(plan)
     references = {}
+    reference_hashes = run_reference_hashes(destination, plan)
 
     def load_reference(path):
         if path not in references:
-            expected = plan.get("reference_sha256", {}).get(str(path))
+            expected = reference_hashes.get(str(path))
             value = read(path) if expected and path.is_file() and digest(path) == expected else None
             references[path] = value if isinstance(value, list) else None
         return references[path]
 
-    for case in plan.get("cases", []):
+    for index, case in enumerate(plan.get("cases", [])):
         case_id = _case_id(case)
         prediction = local_path(destination / "predictions", case["prediction"])
         exists = prediction.is_file()
         empty = exists and not prediction.read_text(encoding="utf-8").strip()
-        pages = _reference_pages(destination, case, load_reference)
+        pages = _reference_pages(destination, case, load_reference, dataset, index)
         applicability = _reference_applicability(pages, dataset)
         case_details[case_id] = {
             "prediction": "missing" if not exists else "empty" if empty else "present",
@@ -251,11 +266,8 @@ def _case_quality_summary(destination, plan, artifacts, profile):
             if (
                 dataset == "drdocbench-dev"
                 and component == "text_block"
-                and row.get("gt_category_type") == "equation_isolated"
-                and row.get("pred_category_type")
-                not in ("equation_inline", "equation_isolated", "")
+                and dr_formula_scored_as_text(row)
             ):
-                # Dr.DocBench can move formula matches into its text results after matching.
                 case_id = _case_target(row.get("img_id", ""), prediction_aliases, image_aliases)
                 applicable = case_details[case_id]["applicable"]
                 if applicable is not None and applicable["display_formula"]:
@@ -266,7 +278,11 @@ def _case_quality_summary(destination, plan, artifacts, profile):
             for metric in metric_names:
                 if metric == "Edit_dist" and page_metrics:
                     continue
-                number = unit_score(row_metrics.get(metric), f"{component}/{metric}")
+                number = unit_score(
+                    row_metrics.get(metric),
+                    f"{component}/{metric}",
+                    minimum=-1 if metric == "TEDS" else 0,
+                )
                 if number is None:
                     continue
                 case_id = _case_target(row.get("img_id", ""), prediction_aliases, image_aliases)
@@ -439,7 +455,9 @@ def summarize(destination, plan, artifacts, metrics, profile, evaluation_binding
     summary["case_coverage"] = case_coverage
     if document_metrics:
         summary["document_metrics"] = document_metrics
-    selection_groups = _selection_group_summary(plan, artifacts)
+    selection_groups = _selection_group_summary(
+        plan, case_metrics, case_coverage, component_coverage
+    )
     if selection_groups is not None:
         summary["selection_groups"] = selection_groups
         summary["selection_design"] = {
@@ -546,7 +564,7 @@ def summarize(destination, plan, artifacts, metrics, profile, evaluation_binding
         "Perfil basic: sem CDM e sem score Overall comparável ao ranking oficial."
         if profile == "basic"
         else (
-            f"Perfil full: Overall local na amostra de 80 páginas = {overall:.4f} (0–100; sem ponderação)."
+            f"Perfil full: Overall local = {overall:.4f} (escala nominal 0–100)."
             if overall is not None
             else "Perfil full: Overall indisponível. " + aggregation["reason"]
         ),
@@ -691,7 +709,7 @@ def summarize(destination, plan, artifacts, metrics, profile, evaluation_binding
     write(artifacts / "summary.json", summary)
 
 
-def _selection_group_summary(plan, artifacts):
+def _selection_group_summary(plan, case_metrics, case_coverage, component_coverage):
     selection = plan.get("selection")
     if selection is None:
         return None
@@ -702,46 +720,6 @@ def _selection_group_summary(plan, artifacts):
         if not isinstance(group, dict) or group.get("category") not in selection["category_order"]:
             raise ValueError(f"Metadados do grupo de seleção ausentes: {case['id']}.")
         case_groups[group["category"]].append(case)
-
-    result_dir = artifacts / "result"
-    page_scores = {}
-    row_scores = {}
-    specs = (
-        ("text_block", "Edit_dist", "text_blocks", "page"),
-        ("table", "TEDS", "tables", "rows"),
-        ("display_formula", "Edit_dist", "display_formulas", "page"),
-        ("display_formula", "CDM", "display_formulas", "rows"),
-        ("reading_order", "Edit_dist", "reading_order_blocks", "page"),
-    )
-    for component, metric, _, source in specs:
-        if source == "page":
-            files = list(result_dir.glob(f"*_{component}_per_page_edit.json"))
-            if len(files) > 1:
-                raise ValueError(f"Métricas por página ambíguas: {component}.")
-            values = read(files[0]) if files else {}
-            if not isinstance(values, dict):
-                raise ValueError(f"Métricas por página inválidas: {component}.")
-            scores = {}
-            for image, value in values.items():
-                number = _finite_metric(value)
-                if number is not None:
-                    scores[Path(str(image)).stem] = number
-            page_scores[(component, metric)] = scores
-        else:
-            files = list(result_dir.glob(f"*_{component}_result.json"))
-            if len(files) > 1:
-                raise ValueError(f"Artefatos de componente ambíguos: {component}.")
-            rows = read(files[0]) if files else []
-            if not isinstance(rows, list):
-                raise ValueError(f"Artefatos de componente inválidos: {component}.")
-            grouped = defaultdict(list)
-            for row in rows:
-                number = _finite_metric((row.get("metric") or {}).get(metric))
-                if number is not None:
-                    grouped[Path(str(row.get("img_id", ""))).stem].append(number)
-            row_scores[(component, metric)] = {
-                image: mean(values) for image, values in grouped.items()
-            }
 
     output = {}
     for category in selection["category_order"]:
@@ -765,35 +743,34 @@ def _selection_group_summary(plan, artifacts):
             ),
             "metrics": {},
         }
-        for component, metric, applicable_field, _source in specs:
-            scores = page_scores.get((component, metric), row_scores.get((component, metric), {}))
-            applicable = [case for case in cases if case["selection_group"][applicable_field] > 0]
-            scored = [case for case in applicable if case["id"] in scores]
-            unscored = [case["id"] for case in applicable if case["id"] not in scores]
-            group["metrics"].setdefault(component, {})[metric] = {
-                "value": mean([scores[case["id"]] for case in scored]) if scored else None,
-                "aggregation": "unweighted_mean_over_scored_pages",
-                "scale": "fraction 0–1",
-                "direction": "lower_is_better" if metric == "Edit_dist" else "higher_is_better",
-                "coverage": {
-                    "expected_pages": len(cases),
-                    "applicable_pages": len(applicable),
-                    "scored_pages": len(scored),
-                    "unscored_applicable_pages": unscored,
-                },
-            }
+        for component, details in component_coverage.items():
+            applicable = [
+                case["id"]
+                for case in cases
+                if (case_coverage[case["id"]]["applicable"] or {}).get(component)
+            ]
+            for metric in details["metrics"]:
+                scores = [
+                    (case_id, case_metrics[case_id].get(component, {}).get(metric))
+                    for case_id in applicable
+                ]
+                scored = [value for _, value in scores if value is not None]
+                group["metrics"].setdefault(component, {})[metric] = {
+                    "value": mean(scored) if scored else None,
+                    "aggregation": "unweighted_mean_over_scored_pages",
+                    "scale": "fraction −1–1" if metric == "TEDS" else "fraction 0–1",
+                    "direction": "lower_is_better" if metric == "Edit_dist" else "higher_is_better",
+                    "coverage": {
+                        "expected_pages": len(cases),
+                        "applicable_pages": len(applicable),
+                        "scored_pages": len(scored),
+                        "unscored_applicable_pages": [
+                            case_id for case_id, value in scores if value is None
+                        ],
+                    },
+                }
         output[category] = group
     return output
-
-
-def _finite_metric(value):
-    if value is None or (
-        isinstance(value, str) and value.lower() in {"nan", "infinity", "-infinity"}
-    ):
-        return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return float(value) if math.isfinite(value) else None
 
 
 def normalize_numbers(value):

@@ -311,7 +311,7 @@ def test_prepare_cli_forwards_selection_file(workspace, dataset_factory, tmp_pat
     assert captured["selection_file"] == selection_path
 
 
-def test_group_report_uses_per_page_means_and_tracks_missing_coverage(tmp_path):
+def test_group_report_uses_case_coverage_even_when_selection_counts_differ():
     cases = []
     for index, category in enumerate(PUBLIC_ORDER):
         cases.append(
@@ -326,7 +326,7 @@ def test_group_report_uses_per_page_means_and_tracks_missing_coverage(tmp_path):
                     "document_group": "doc-a" if index < 2 else None,
                     "tables": int(category == "tabelas"),
                     "display_formulas": int(category == "formulas"),
-                    "text_blocks": 1,
+                    "text_blocks": int(index != 0),
                     "reading_order_blocks": 1,
                 },
             }
@@ -338,19 +338,27 @@ def test_group_report_uses_per_page_means_and_tracks_missing_coverage(tmp_path):
         },
         "cases": cases,
     }
-    result_dir = tmp_path / "result"
-    result_dir.mkdir()
-    write(result_dir / "run_text_block_per_page_edit.json", {"page-0.png": 0.2})
-    write(
-        result_dir / "run_table_result.json",
-        [{"img_id": "page-2.png", "metric": {"TEDS": 0.8}}],
+    case_metrics = dict.fromkeys((case["id"] for case in cases), {})
+    case_metrics.update(
+        {
+            "page-0": {"text_block": {"Edit_dist": 0.2}},
+            "page-2": {"table": {"TEDS": -0.08, "Edit_dist": 0.7}},
+            "page-3": {"display_formula": {"CDM": 0.7}},
+        }
     )
-    write(
-        result_dir / "run_display_formula_result.json",
-        [{"img_id": "page-3.png", "metric": {"CDM": 0.7}}],
-    )
+    case_coverage = {
+        case["id"]: {
+            "applicable": {"text_block": True, "table": index == 2, "display_formula": index == 3}
+        }
+        for index, case in enumerate(cases)
+    }
+    component_coverage = {
+        "text_block": {"metrics": {"Edit_dist": {}}},
+        "table": {"metrics": {"TEDS": {}, "Edit_dist": {}}},
+        "display_formula": {"metrics": {"CDM": {}}},
+    }
 
-    summary = _selection_group_summary(plan, tmp_path)
+    summary = _selection_group_summary(plan, case_metrics, case_coverage, component_coverage)
 
     assert summary["texto_comum"]["metrics"]["text_block"]["Edit_dist"]["value"] == 0.2
     coverage = summary["texto_comum"]["metrics"]["text_block"]["Edit_dist"]["coverage"]
@@ -358,7 +366,8 @@ def test_group_report_uses_per_page_means_and_tracks_missing_coverage(tmp_path):
     assert coverage["applicable_pages"] == 1
     assert coverage["scored_pages"] == 1
     assert coverage["unscored_applicable_pages"] == []
-    assert summary["tabelas"]["metrics"]["table"]["TEDS"]["value"] == 0.8
+    assert summary["tabelas"]["metrics"]["table"]["TEDS"]["value"] == -0.08
+    assert summary["tabelas"]["metrics"]["table"]["Edit_dist"]["value"] == 0.7
     assert summary["formulas"]["metrics"]["display_formula"]["CDM"]["value"] == 0.7
     assert summary["texto_comum"]["inferred_document_groups"] == 1
 

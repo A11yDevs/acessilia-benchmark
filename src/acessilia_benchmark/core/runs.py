@@ -133,6 +133,16 @@ def prepare(
     return (destination, plan)
 
 
+def run_reference_hashes(destination, plan):
+    references = plan.get("reference_sha256", {})
+    if plan.get("dataset") == "omnidocbench" and references:
+        if len(references) != 1:
+            raise ValueError("O plano OmniDocBench deve selar uma única referência de avaliação.")
+        # Copied runs can retain the original absolute path in their sealed plan.
+        return {str(destination / "ground-truth.json"): next(iter(references.values()))}
+    return references
+
+
 def load_plan(workspace: Workspace, name):
     destination = workspace.run_dir(name)
     plan = read(destination / "plan.json")
@@ -152,8 +162,11 @@ def load_plan(workspace: Workspace, name):
         raise ValueError("A configuração do avaliador mudou desde a preparação.")
     if plan["environment_lock_sha256"] != digest(workspace.root / "evaluation/uv.lock"):
         raise ValueError("O lock Python mudou desde a preparação.")
-    for field in ("input_sha256", "reference_sha256"):
-        for path, expected in plan[field].items():
+    references = run_reference_hashes(destination, plan)
+    if plan["dataset"] == "omnidocbench" and not references:
+        raise ValueError("Referência OmniDocBench ausente do plano.")
+    for hashes in (plan["input_sha256"], references):
+        for path, expected in hashes.items():
             if not Path(path).is_file() or digest(Path(path)) != expected:
                 raise ValueError(f"Entrada/referência alterada: {path}")
     return (destination, plan)

@@ -34,9 +34,17 @@ def imported(workspace, name, dataset="omnidocbench", limit=0, window_size=1):
 
 
 def evaluated(
-    workspace, name, *, limit=0, distance=0.1, teds=0.9, document_metrics=None, source_hashes=None
+    workspace,
+    name,
+    *,
+    limit=0,
+    distance=0.1,
+    teds=0.9,
+    document_metrics=None,
+    source_hashes=None,
+    dataset="omnidocbench",
 ):
-    destination, plan = imported(workspace, name, limit=limit)
+    destination, plan = imported(workspace, name, dataset=dataset, limit=limit)
     artifacts = destination / "basic"
     binding = evaluation_binding(destination, plan, "basic", source_hashes=source_hashes)
     summary = {
@@ -118,6 +126,22 @@ def test_comparison_writes_self_contained_html(workspace, dataset_factory, tmp_p
     assert "Case" not in html
     assert 'src="https://' not in html
     assert 'href="https://' not in html
+
+
+@pytest.mark.parametrize("nest_html", [False, True])
+def test_comparison_rejects_overlapping_outputs_before_writing(
+    workspace, dataset_factory, tmp_path, nest_html
+):
+    dataset_factory()
+    evaluated(workspace, "base")
+    path = tmp_path / "report"
+    json_output = path if nest_html else path / "comparison.json"
+    html_output = path / "comparison.html" if nest_html else path
+    with pytest.raises(ValueError, match="se sobrepõem"):
+        comparison.compare(
+            workspace, "base", "base", "basic", output=json_output, html_output=html_output
+        )
+    assert not path.exists()
 
 
 def test_comparison_returns_document_metrics_for_both_runs(workspace, dataset_factory):
@@ -251,6 +275,36 @@ def test_comparison_at_tolerance_boundary(workspace, dataset_factory):
     result = comparison.compare(workspace, "base", "candidate", "basic", tolerance=0.5)
     assert result["metrics"]["table/TEDS/ALL"]["gain_points"] == -0.5
     assert result["verdict"] == "no_regression"
+
+
+def test_dr_comparison_checks_which_formulas_were_scored_as_text(workspace, dataset_factory):
+    dataset_factory("drdocbench-dev")
+    for name, index in (("base", 0), ("same-cohort", 0), ("different-cohort", 2)):
+        artifacts = evaluated(workspace, name, dataset="drdocbench-dev")
+        text_path = artifacts / "result/benchmark_text_block_result.json"
+        write(
+            text_path,
+            [
+                {
+                    "img_id": "document_page_2-2.jpg",
+                    "gt_idx": [index],
+                    "gt_category_type": "equation_isolated",
+                    "pred_category_type": "text_block",
+                }
+            ],
+        )
+        execution = read(artifacts / "execution.json")
+        execution["artifacts_sha256"][text_path.relative_to(artifacts).as_posix()] = digest(
+            text_path
+        )
+        write(artifacts / "execution.json", execution)
+        seal(artifacts / "execution.json")
+
+    assert (
+        comparison.compare(workspace, "base", "same-cohort", "basic")["verdict"] == "no_regression"
+    )
+    with pytest.raises(ValueError, match="fórmulas reclassificadas difere"):
+        comparison.compare(workspace, "base", "different-cohort", "basic")
 
 
 def test_comparison_uses_recorded_source_and_rejects_incompatible_versions(
