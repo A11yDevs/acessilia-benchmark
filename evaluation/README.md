@@ -75,6 +75,44 @@ páginas consecutivas por caso por padrão; `--window-size 1` seleciona uma pág
 por caso. Não cruza lacunas ou documentos, mas janelas podem se sobrepor. Omni
 usa uma página por caso. O limite conta casos, não páginas únicas.
 
+## Seleção fixa DrDocBench-48
+
+O [manifesto DrDocBench-48](../selections/drdocbench-48.json) fixa a ordem de 48
+janelas consecutivas de duas páginas. São 96 páginas únicas de 47 documentos,
+com os 38 assuntos do Dr.DocBench dev. A ordem segue o manifesto durante a
+preparação e a inferência.
+
+A revisão `coverage-v3` troca, nas posições 21, 38 e 40, as janelas de `PETS`,
+`HOUSE&HOME` e `JUVENILENONFICTION` por janelas com texto pontuável nas duas
+páginas. As demais janelas mantêm suas posições. O manifesto anterior continua
+válido para consultar rodadas já preparadas.
+
+```bash
+uv run --extra datasets acessilia-benchmark run drdocbench-dev \
+  --run dr48 --acessilia-repo ../acessilia \
+  --selection-file selections/drdocbench-48.json
+```
+
+Para preparar a mesma rodada e executar as etapas separadamente:
+
+```bash
+uv run acessilia-benchmark prepare drdocbench-dev --run dr48 \
+  --selection-file selections/drdocbench-48.json
+uv run acessilia-benchmark predict --run dr48 --acessilia-repo ../acessilia
+uv run acessilia-benchmark evaluate --run dr48 --profile full
+```
+
+Use a seed padrão 42 e a janela padrão de duas páginas. Omita `--limit`.
+O plano vincula o manifesto, a revisão do snapshot e os hashes das imagens,
+anotações JSON e referências Markdown selecionadas. Para reproduzir o manifesto
+no snapshot baixado, rode `python -B -X utf8 scripts/select_drdocbench_48.py --verify`.
+
+Os relatórios Markdown, HTML e JSON mostram o total de janelas pontuadas e a
+cobertura por métrica. A seção do DrDocBench-48 separa os casos sem métricas
+aplicáveis dos casos aplicáveis sem score, com grupos por fase, dificuldade e
+continuidade. A continuidade vem da curadoria do manifesto. As métricas do
+avaliador continuam sendo as do Dr.DocBench. A amostra é diagnóstica.
+
 ## Amostra de desafio OmniDocBench-80
 
 O repositório inclui uma amostra fixa e versionada de 80 páginas, dividida em

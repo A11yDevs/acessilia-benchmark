@@ -290,7 +290,13 @@ def render_evaluation_html(summary, plan):
     rankings = {}
     case_rows = []
     status_rows = []
-    for case_id, details in sorted(cases.items()):
+    selection_coverage = summary.get("selection_coverage")
+    ordered_cases = (
+        [(case["id"], cases[case["id"]]) for case in plan["cases"]]
+        if selection_coverage
+        else sorted(cases.items())
+    )
+    for case_id, details in ordered_cases:
         status_rows.append((case_id, _text(details["prediction"]), _text(details["reference"])))
         for component, metrics in sorted(details["metrics"].items()):
             for metric, status in sorted(metrics.items()):
@@ -343,9 +349,38 @@ def render_evaluation_html(summary, plan):
     ]
     origin = summary["prediction_origin"].get("kind")
     origin_label = "Autoverificação com referências" if summary["fixture"] else origin
+    selection_html = ""
+    if selection_coverage:
+        design = summary["selection_design"]
+        group_table = _table(
+            (
+                "Critério",
+                "Grupo",
+                "Total",
+                "Pontuadas",
+                "Aplicáveis sem score",
+                "Sem métricas aplicáveis",
+                "Referência desconhecida",
+            ),
+            selection_coverage["groups"],
+        )
+        excluded = selection_coverage["not_applicable_case_ids"]
+        excluded_list = (
+            "<p>Janelas sem métricas aplicáveis</p><ul>"
+            + "".join(f"<li>{_text(case_id)}</li>" for case_id in excluded)
+            + "</ul>"
+            if excluded
+            else ""
+        )
+        selection_html = f"""<h2>Cobertura do DrDocBench-48</h2>
+<p><strong>{selection_coverage["scored_cases"]}/{selection_coverage["planned_cases"]} janelas pontuadas</strong>.
+{plan["unique_pages"]} páginas únicas, {design["documents"]} documentos e {design["subjects"]} assuntos.</p>
+<p>Os grupos de continuidade vêm da curadoria do manifesto.</p>
+{group_table}{excluded_list}"""
     body = f"""<h1>{_text(heading)}</h1>
 <p>Revisão {_text(plan["dataset_revision"])}. Perfil {_text(summary["profile"])}. Origem {_text(origin_label)}.</p>
 <p>{len(cases)} casos. {sum(case["prediction"] == "empty" for case in cases.values())} previsões vazias.</p>
+{selection_html}
 <h2>Resultados agregados</h2>
 <p>Menor Edit distance indica melhor resultado. Para TEDS, CDM e Overall, maior é melhor.</p>
 {_table(("Métrica", "Score"), global_rows)}
