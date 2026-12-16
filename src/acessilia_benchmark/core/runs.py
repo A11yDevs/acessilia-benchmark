@@ -1,13 +1,21 @@
 """Create immutable evaluation plans and validate artifacts."""
 
+import json
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 
 from ..io import digest, local_path, read, seal, verify_seal, write
+from . import dr_selection
 from .catalog import load_registry, verify
 from .sampling import ordered_cases
-from .selection import case_selection, manifest_identity, validate_manifest, validate_run_selection
+from .selection import (
+    SELECTION_FILENAME,
+    manifest_identity,
+    selection_cases,
+    validate_run_selection,
+    validate_selection_options,
+)
 from .workspace import Workspace
 
 
@@ -25,43 +33,20 @@ def prepare(
     destination = workspace.run_dir(name)
     if destination.exists():
         raise ValueError("Rodada já existe; escolha outro nome para preservar os resultados.")
-    if selection_file and fixture:
-        raise ValueError("A seleção fixa não pode ser usada em autoverificações.")
-    if selection_file and limit:
-        raise ValueError("A seleção fixa define seus próprios 80 casos; não combine com --limit.")
-    if selection_file and dataset != "omnidocbench":
-        raise ValueError("--selection-file está disponível apenas para OmniDocBench.")
-    if fixture and load_registry(workspace)[dataset]["evaluator"] is None:
-        raise ValueError("Dataset sem referências; smoke indisponível. Use prepare e predict.")
-    verify(dataset, load_registry(workspace)[dataset], data_dir)
-    cases = list(ordered_cases(workspace, dataset, data_dir, seed, window_size))
-    selection = None
-    selection_manifest = None
     if selection_file:
-        if seed != 42:
-            raise ValueError(
-                "A seleção fixa usa --seed 42; a seed do manifesto não pode ser alterada."
-            )
-        selection_source = Path(selection_file).expanduser().resolve()
-        selection_manifest = read(selection_source)
-        snapshot = data_dir / dataset / load_registry(workspace)[dataset]["revision"]
-        annotations = snapshot / "OmniDocBench.json"
-        rows_by_id = validate_manifest(
-            selection_manifest,
-            dataset,
-            load_registry(workspace)[dataset]["revision"],
-            digest(annotations),
-            cases,
-            read(annotations),
-        )
-        cases_by_id = {case["id"]: case for case in cases}
-        selected_cases = []
-        for case_id in selection_manifest["case_ids"]:
-            category, row = rows_by_id[case_id]
-            case = dict(cases_by_id[case_id])
-            case["selection_group"] = case_selection(category, row)
-            selected_cases.append(case)
-        cases = selected_cases
+        validate_selection_options(dataset, limit, seed, window_size, fixture=fixture)
+    spec = load_registry(workspace)[dataset]
+    snapshot = data_dir / dataset / spec["revision"]
+    if fixture and spec["evaluator"] is None:
+        raise ValueError("Dataset sem referências; smoke indisponível. Use prepare e predict.")
+    verify(dataset, spec, data_dir)
+    selection = None
+    dr_fixed = selection_file and dataset == dr_selection.DATASET
+    cases = [] if dr_fixed else list(ordered_cases(workspace, dataset, data_dir, seed, window_size))
+    if selection_file:
+        selection_bytes = Path(selection_file).expanduser().read_bytes()
+        selection_manifest = json.loads(selection_bytes)
+        cases = selection_cases(selection_manifest, dataset, snapshot, spec, cases)
     if fixture:
 
         def categories(case):
@@ -89,9 +74,11 @@ def prepare(
     if len(predictions) != len(set(predictions)):
         raise ValueError("Colisão de nomes de previsões.")
     destination.mkdir(parents=True)
-    if selection_manifest is not None:
-        shutil.copyfile(selection_source, destination / "selection.json")
-        selection = manifest_identity(selection_manifest, destination / "selection.json")
+    if selection_file:
+        selection_path = destination / SELECTION_FILENAME
+        selection_path.write_bytes(selection_bytes)
+        identity = dr_selection.manifest_identity if dr_fixed else manifest_identity
+        selection = identity(selection_manifest, selection_path)
     if dataset == "omnidocbench":
         pages = []
         for reference_index, case in enumerate(cases):
@@ -102,11 +89,18 @@ def prepare(
     else:
         references = sorted({path for case in cases for path in case["references"]})
     inputs = sorted({image for case in cases for image in case["images"]})
-    snapshot = data_dir / dataset / load_registry(workspace)[dataset]["revision"]
+    hashes = (
+        dr_selection.plan_hashes(selection_manifest, snapshot)
+        if dr_fixed
+        else {
+            "input_sha256": {path: digest(Path(path)) for path in inputs},
+            "reference_sha256": {path: digest(Path(path)) for path in references},
+        }
+    )
     plan = {
         "schema_version": 2,
         "dataset": dataset,
-        "dataset_revision": load_registry(workspace)[dataset]["revision"],
+        "dataset_revision": spec["revision"],
         "snapshot": str(snapshot),
         "seed": seed,
         "window_size": 1 if dataset == "omnidocbench" else window_size,
@@ -116,11 +110,10 @@ def prepare(
         "selection": selection,
         "unique_pages": len(inputs),
         "windows": len(cases),
-        "evaluator": load_registry(workspace)[dataset]["evaluator"],
+        "evaluator": spec["evaluator"],
         "environment_lock_sha256": digest(workspace.root / "evaluation/uv.lock"),
         "created_at": datetime.now(UTC).isoformat(),
-        "input_sha256": {path: digest(Path(path)) for path in inputs},
-        "reference_sha256": {path: digest(Path(path)) for path in references},
+        **hashes,
     }
     write(destination / "plan.json", plan)
     seal(destination / "plan.json")
@@ -153,12 +146,13 @@ def load_plan(workspace: Workspace, name):
     verify_seal(destination / "plan.json")
     if not isinstance(plan.get("fixture"), bool) or not plan.get("cases"):
         raise ValueError("Plano inválido: fixture/casos.")
-    validate_run_selection(destination, plan)
+    spec = load_registry(workspace)[plan["dataset"]]
+    validate_run_selection(destination, plan, spec)
     if len({case["id"] for case in plan["cases"]}) != len(plan["cases"]):
         raise ValueError("IDs de casos duplicados.")
     for case in plan["cases"]:
         local_path(destination / "predictions", case["prediction"])
-    if plan["evaluator"] != load_registry(workspace)[plan["dataset"]]["evaluator"]:
+    if plan["evaluator"] != spec["evaluator"]:
         raise ValueError("A configuração do avaliador mudou desde a preparação.")
     if plan["environment_lock_sha256"] != digest(workspace.root / "evaluation/uv.lock"):
         raise ValueError("O lock Python mudou desde a preparação.")
