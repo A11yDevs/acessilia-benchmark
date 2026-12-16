@@ -5,12 +5,13 @@ from collections import defaultdict, deque
 from pathlib import Path
 
 from ..io import read
+from . import olmocr
 from .catalog import load_registry
 from .workspace import Workspace
 
 
 def ordered_cases(workspace: Workspace, dataset, data_dir, seed, window_size=2):
-    """Stable stratification by source type (Omni) or subject (Dr), no GT scores."""
+    """Stable stratification by source, subject or Ai2's PDF category."""
     if window_size not in (1, 2):
         raise ValueError("Janela deve ter uma ou duas páginas.")
     spec = load_registry(workspace)[dataset]
@@ -27,6 +28,9 @@ def ordered_cases(workspace: Workspace, dataset, data_dir, seed, window_size=2):
                 "reference_pages": [page],
             }
             group = str(info.get("page_attribute", {}).get("data_source", "unknown"))
+            groups[group].append(case)
+    elif dataset == olmocr.DATASET:
+        for group, case in olmocr.pdf_cases(snapshot):
             groups[group].append(case)
     else:
         for folder in sorted((snapshot / spec["split"]).glob("*/*")):

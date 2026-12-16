@@ -5,10 +5,21 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ..io import digest, local_path, read, seal, verify_seal, write
+from . import olmocr
 from .catalog import load_registry, verify
 from .sampling import ordered_cases
 from .selection import case_selection, manifest_identity, validate_manifest, validate_run_selection
 from .workspace import Workspace
+
+
+def environment_lock(workspace, dataset):
+    return workspace.root / (
+        olmocr.REQUIREMENTS if dataset == olmocr.DATASET else "evaluation/uv.lock"
+    )
+
+
+def single_page(dataset):
+    return dataset in {"omnidocbench", olmocr.DATASET}
 
 
 def prepare(
@@ -62,7 +73,7 @@ def prepare(
             case["selection_group"] = case_selection(category, row)
             selected_cases.append(case)
         cases = selected_cases
-    if fixture:
+    if fixture and dataset != olmocr.DATASET:
 
         def categories(case):
             pages = case.get("reference_pages")
@@ -109,7 +120,7 @@ def prepare(
         "dataset_revision": load_registry(workspace)[dataset]["revision"],
         "snapshot": str(snapshot),
         "seed": seed,
-        "window_size": 1 if dataset == "omnidocbench" else window_size,
+        "window_size": 1 if single_page(dataset) else window_size,
         "limit": limit,
         "fixture": fixture,
         "cases": cases,
@@ -117,7 +128,7 @@ def prepare(
         "unique_pages": len(inputs),
         "windows": len(cases),
         "evaluator": load_registry(workspace)[dataset]["evaluator"],
-        "environment_lock_sha256": digest(workspace.root / "evaluation/uv.lock"),
+        "environment_lock_sha256": digest(environment_lock(workspace, dataset)),
         "created_at": datetime.now(UTC).isoformat(),
         "input_sha256": {path: digest(Path(path)) for path in inputs},
         "reference_sha256": {path: digest(Path(path)) for path in references},
@@ -160,7 +171,7 @@ def load_plan(workspace: Workspace, name):
         local_path(destination / "predictions", case["prediction"])
     if plan["evaluator"] != load_registry(workspace)[plan["dataset"]]["evaluator"]:
         raise ValueError("A configuração do avaliador mudou desde a preparação.")
-    if plan["environment_lock_sha256"] != digest(workspace.root / "evaluation/uv.lock"):
+    if plan["environment_lock_sha256"] != digest(environment_lock(workspace, plan["dataset"])):
         raise ValueError("O lock Python mudou desde a preparação.")
     references = run_reference_hashes(destination, plan)
     if plan["dataset"] == "omnidocbench" and not references:
@@ -255,7 +266,7 @@ def evaluation_binding(destination, plan, profile, *, source_hashes=None):
         "dataset": plan["dataset"],
         "dataset_revision": plan["dataset_revision"],
         "selection": plan.get("selection"),
-        "unit": "page" if plan["dataset"] == "omnidocbench" else "window",
+        "unit": "page" if single_page(plan["dataset"]) else "window",
         "window_size": plan["window_size"],
         "case_ids": sorted(case["id"] for case in plan["cases"]),
         "reference_sha256": sorted(plan["reference_sha256"].values()),
