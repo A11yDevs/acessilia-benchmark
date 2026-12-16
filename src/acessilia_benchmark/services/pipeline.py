@@ -5,7 +5,8 @@ from pathlib import Path
 from uuid import uuid4
 
 from ..core.catalog import download, load_registry
-from ..core.runs import prepare
+from ..core.olmocr import DATASET as OLMOCR_DATASET
+from ..core.runs import prepare, single_page
 from ..core.selection import validate_manifest
 from ..core.workspace import Workspace
 from ..io import digest, read
@@ -46,7 +47,7 @@ def run_dataset(
         raise ValueError("A seleção fixa usa --seed 42; a seed do manifesto não pode ser alterada.")
     if window_size not in (1, 2):
         raise ValueError("Janela deve ter uma ou duas páginas.")
-    if engine == "structure" and dataset != "omnidocbench" and window_size != 1:
+    if engine == "structure" and not single_page(dataset) and window_size != 1:
         raise ValueError("Engine structure requer --window-size 1.")
     spec = load_registry(workspace)[dataset]
     if profile == "auto":
@@ -84,8 +85,8 @@ def run_dataset(
             original_records=read(annotations),
         )
     if not skip_setup:
-        setup(workspace)
-        if profile == "full":
+        setup(workspace, dataset)
+        if profile == "full" and dataset != OLMOCR_DATASET:
             install_render_tools(workspace)
     if profile != "runtime":
         runtime_versions(workspace, profile, dataset)

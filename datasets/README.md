@@ -1,7 +1,7 @@
 # Datasets
 
 O [catálogo](registry.json) define as únicas opções de dataset integradas ao
-benchmark: `drdocbench-dev`, `drdocbench-test` e `omnidocbench`. Também fixa as
+benchmark: `drdocbench-dev`, `drdocbench-test`, `omnidocbench` e `olmocr-bench`. Também fixa as
 fontes, revisões, inventários e avaliadores. Use `acessilia-datasets` para baixar
 e verificar os snapshots; `prepare` seleciona os casos para uma rodada. Os dados
 ficam em `data/` e não são versionados.
@@ -9,12 +9,12 @@ ficam em `data/` e não são versionados.
 ## Baixar e verificar
 
 Execute da raiz do repositório. A instalação inicial e os downloads requerem
-internet; os três snapshots Dr/Omni ocupam aproximadamente 1,8 GB.
+internet. Juntos, os quatro snapshots ocupam aproximadamente 2,2 GB.
 
 ```bash
 uv sync --extra datasets --group dev
 uv run acessilia-datasets list
-for dataset in drdocbench-dev drdocbench-test omnidocbench; do
+for dataset in drdocbench-dev drdocbench-test omnidocbench olmocr-bench; do
   uv run acessilia-datasets download "$dataset"
   uv run acessilia-datasets verify "$dataset"
 done
@@ -78,10 +78,24 @@ Apache-2.0 do avaliador não se aplica automaticamente ao corpus. Leia o
 [aviso de copyright](https://github.com/opendatalab/OmniDocBench#copyright-statement)
 antes de usar ou redistribuir os dados.
 
+## olmOCR-Bench
+
+O snapshot da Ai2 `54a96a6fb6a2bd3b297e59869491db4d3625b711` tem 1.403 PDFs de
+uma página, sete arquivos JSONL com 7.019 testes anotados e o README oficial.
+São 1.411 arquivos, cerca de 357 MB. O conteúdo inclui fórmulas, tabelas, múltiplas
+colunas, digitalizações antigas, texto pequeno, cabeçalhos e rodapés.
+Os JSONLs incluem os 7.010 testes de tarefa descritos no cartão e nove testes básicos.
+
+O download é público e a base usa a licença ODC-BY-1.0, que exige atribuição em
+uso público. A Ai2 apresenta a base para pesquisa e educação. Para reutilizar
+ou redistribuir PDFs de terceiros, confira os direitos aplicáveis a cada
+documento. [Cartão oficial](https://huggingface.co/datasets/allenai/olmOCR-bench#license) ·
+[Licença ODC-BY-1.0](https://opendatacommons.org/licenses/by/1-0/).
+
 ## Entradas e resultados
 
-Inferências reais recebem identificador e imagens, sem referências. `smoke` é
-autoverificação: constrói previsões de teste a partir das referências e não mede
-o Acessilia. Os avaliadores ficam em `vendor/` e as rodadas em `runs/`; esses
+Inferências reais recebem identificador e o arquivo de entrada, sem referências.
+Para olmOCR-Bench a entrada é o PDF original. `smoke` usa previsões de
+autoverificação. Os avaliadores ficam em `vendor/` e as rodadas em `runs/`. Esses
 arquivos também são locais e ignorados pelo Git. Para comparar resultados, fixe
 dataset, revisão, amostra, unidade de entrada e protocolo.

@@ -4,8 +4,11 @@ import json
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 from ..core.catalog import load_registry
+from ..core.olmocr import DATASET as OLMOCR_DATASET
+from ..core.olmocr import REQUIREMENTS as OLMOCR_REQUIREMENTS
 from ..core.workspace import Workspace
 from ..io import digest, read
 from ..processes import git
@@ -33,10 +36,42 @@ def uv_environment(workspace: Workspace):
     return env
 
 
-def setup(workspace: Workspace):
+def olmocr_python(workspace):
+    return workspace.root / "vendor/olmocr-env/bin/python"
+
+
+def olmocr_environment(workspace, repo):
+    return os.environ | {
+        "PYTHONPATH": str(repo),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PLAYWRIGHT_BROWSERS_PATH": str(workspace.root / "vendor/olmocr-browsers"),
+    }
+
+
+def check_olmocr_installation(workspace, env):
+    python = olmocr_python(workspace)
+    if not python.is_file():
+        raise ValueError("Ambiente Ai2 ausente; execute setup olmocr-bench.")
+    browser = subprocess.check_output(
+        [
+            str(python),
+            "-c",
+            "from playwright.sync_api import sync_playwright; "
+            "manager = sync_playwright().start(); print(manager.chromium.executable_path); manager.stop()",
+        ],
+        env=env,
+        text=True,
+    ).strip()
+    if not Path(browser).is_file():
+        raise ValueError("Chromium ausente; execute setup olmocr-bench.")
+
+
+def setup(workspace: Workspace, dataset=None):
     if not shutil.which("uv"):
         raise ValueError("Instale uv: https://docs.astral.sh/uv/getting-started/installation/")
-    for dataset, dataset_spec in load_registry(workspace).items():
+    registry = load_registry(workspace)
+    selected = registry if dataset is None else {dataset: registry[dataset]}
+    for dataset_id, dataset_spec in selected.items():
         spec = dataset_spec["evaluator"]
         if spec is None:
             continue
@@ -51,7 +86,36 @@ def setup(workspace: Workspace):
             subprocess.run(
                 ["git", "-C", str(repo), "checkout", "--detach", spec["commit"]], check=True
             )
-        evaluator(workspace, dataset)
+        repo, _ = evaluator(workspace, dataset_id)
+        if dataset_id == OLMOCR_DATASET:
+            python = olmocr_python(workspace)
+            env = uv_environment(workspace)
+            if not python.is_file():
+                subprocess.run(
+                    ["uv", "venv", "--python", EVALUATION_PYTHON_VERSION, str(python.parents[1])],
+                    check=True,
+                    env=env,
+                )
+            subprocess.run(
+                [
+                    "uv",
+                    "pip",
+                    "sync",
+                    "--python",
+                    str(python),
+                    str(workspace.root / OLMOCR_REQUIREMENTS),
+                ],
+                check=True,
+                env=env,
+            )
+            subprocess.run(
+                [str(python), "-m", "playwright", "install", "chromium"],
+                check=True,
+                env=olmocr_environment(workspace, repo),
+            )
+    if dataset == OLMOCR_DATASET:
+        print("Avaliador Ai2 e Chromium preparados.")
+        return
     command = [
         "uv",
         "sync",
@@ -72,20 +136,24 @@ def setup(workspace: Workspace):
 
 
 def runtime_versions(workspace: Workspace, profile, dataset=None, *, env=None):
+    ai2 = dataset == OLMOCR_DATASET
+    python = olmocr_python(workspace) if ai2 else workspace.evaluation_python
     env = (
         env
         if env is not None
+        else olmocr_environment(workspace, evaluator(workspace, dataset)[0])
+        if ai2
         else (render_environment(workspace) if profile == "full" else os.environ.copy())
     )
+    if ai2:
+        check_olmocr_installation(workspace, env)
     versions = {
-        "python": subprocess.check_output(
-            [str(workspace.evaluation_python), "--version"], text=True, env=env
-        ).strip()
+        "python": subprocess.check_output([str(python), "--version"], text=True, env=env).strip()
     }
     versions["packages"] = json.loads(
         subprocess.check_output(
             [
-                str(workspace.evaluation_python),
+                str(python),
                 "-c",
                 "import importlib.metadata as m,json; print(json.dumps({d.metadata['Name']:d.version for d in m.distributions()}))",
             ],
@@ -93,7 +161,7 @@ def runtime_versions(workspace: Workspace, profile, dataset=None, *, env=None):
             env=env,
         )
     )
-    if profile == "full":
+    if profile == "full" and not ai2:
         render_lock = workspace.root / "evaluation/render-tools.lock.json"
         versions["render_environment"] = {
             key: env.get(key, "")

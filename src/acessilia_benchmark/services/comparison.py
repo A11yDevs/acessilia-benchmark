@@ -5,7 +5,7 @@ import math
 from collections import defaultdict
 from pathlib import PurePosixPath
 
-from ..core.runs import evaluation_binding, load_plan, validate_predictions
+from ..core.runs import evaluation_binding, load_plan, single_page, validate_predictions
 from ..core.scoring import dr_formula_scored_as_text
 from ..io import digest, local_path, read, verify_seal, write
 
@@ -105,7 +105,7 @@ def _signature(plan):
         "dataset": plan["dataset"],
         "revision": plan["dataset_revision"],
         "fixture": plan["fixture"],
-        "unit": "page" if plan["dataset"] == "omnidocbench" else "window",
+        "unit": "page" if single_page(plan["dataset"]) else "window",
         "window_size": plan["window_size"],
         "selection": plan.get("selection"),
         "evaluator": plan["evaluator"],
@@ -183,7 +183,7 @@ def _metrics(summary):
         values["overall"] = (summary["overall"], 1)
     for component, metrics in summary["metrics"].items():
         for metric, value in metrics.items():
-            if metric in {"Edit_dist", "TEDS", "CDM"}:
+            if metric in {"Edit_dist", "TEDS", "CDM", "pass_rate"}:
                 walk(value, (component, metric), -1 if metric == "Edit_dist" else 1)
     for group, details in summary.get("selection_groups", {}).items():
         for component, metrics in details["metrics"].items():
@@ -321,7 +321,7 @@ def compare(
         "dataset": left_plan["dataset"],
         "dataset_revision": left_plan["dataset_revision"],
         "profile": profile,
-        "unit": "page" if left_plan["dataset"] == "omnidocbench" else "window",
+        "unit": "page" if single_page(left_plan["dataset"]) else "window",
         "window_size": left_plan["window_size"],
         "evaluator": left_plan["evaluator"],
         "protocol": left.get("overall_details", {}).get("protocol"),
@@ -422,6 +422,10 @@ def compare(
             raise ValueError("Denominadores/cobertura por documento diferem; comparação recusada.")
         if _selection_group_coverage(left) != _selection_group_coverage(right):
             raise ValueError("Cobertura de métricas por grupo de seleção difere.")
+        if {key: row["tests"] for key, row in left.get("by_group", {}).items()} != {
+            key: row["tests"] for key, row in right.get("by_group", {}).items()
+        }:
+            raise ValueError("A contagem de testes por grupo difere entre as rodadas.")
         if left["overall_details"]["protocol"] != right["overall_details"]["protocol"]:
             raise ValueError("Protocolos Overall diferentes.")
         if left.get("evaluator_runtime") != right.get("evaluator_runtime"):

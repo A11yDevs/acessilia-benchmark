@@ -53,7 +53,8 @@ def main():
     sub.add_argument("--window-size", type=int, choices=[1, 2], default=2)
     sub.add_argument("--engine", choices=["pipeline", "structure"], default="pipeline")
     sub.add_argument("--provider", help="Provider da Toolbox; requer engine structure.")
-    commands.add_parser("setup")
+    sub = commands.add_parser("setup")
+    sub.add_argument("dataset", choices=load_registry(workspace), nargs="?")
     commands.add_parser("setup-render-tools", help="Instalar ferramentas locais de renderização.")
     for action in ("prepare", "smoke"):
         sub = commands.add_parser(action)
@@ -171,7 +172,7 @@ def main():
         elif args.action == "setup-render-tools":
             install_render_tools(workspace)
         elif args.action == "setup":
-            setup(workspace)
+            setup(workspace, args.dataset)
         elif args.action == "prepare":
             if args.limit < 0:
                 raise ValueError("--limit deve ser >= 0.")

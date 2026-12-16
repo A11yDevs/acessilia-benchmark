@@ -34,10 +34,12 @@ fi
 uv run --no-sync python - "$RUN" "$DATASET" "$WINDOW_SIZE" "$LIMIT" "$SEED" <<'PYTHON'
 import json
 import sys
+from acessilia_benchmark.core.runs import single_page
+
 plan = json.load(open("runs/" + sys.argv[1] + "/plan.json"))
 expected = (sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5]))
 actual = (plan["dataset"], plan.get("window_size", 2), plan["limit"], plan["seed"])
-if plan["dataset"] == "omnidocbench":
+if single_page(plan["dataset"]):
     expected = (expected[0], 1, *expected[2:])
 if actual != expected:
     raise SystemExit("Existing plan differs from DATASET/WINDOW_SIZE/LIMIT/SEED")
