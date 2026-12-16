@@ -1,0 +1,83 @@
+import json
+
+import pytest
+
+from acessilia_benchmark.core.olmocr import pdf_cases, read_tests
+from acessilia_benchmark.io import digest, write
+from acessilia_benchmark.services.olmocr import parse_official_summary, stage_inputs
+
+
+def test_stage_keeps_matching_assertions_and_counts_only_generated_baselines(tmp_path):
+    snapshot = tmp_path / "snapshot"
+    bench = snapshot / "bench_data"
+    rows = [
+        {"pdf": "math/shared.pdf", "page": 1, "id": "math", "type": "math"},
+        {"pdf": "tables/shared.pdf", "page": 1, "id": "table", "type": "table"},
+        {"pdf": "math/shared.pdf", "page": 1, "id": "native", "type": "baseline"},
+        {"pdf": "tables/other.pdf", "page": 1, "id": "other", "type": "table"},
+    ]
+    for row in rows:
+        pdf = bench / "pdfs" / row["pdf"]
+        pdf.parent.mkdir(parents=True, exist_ok=True)
+        pdf.write_bytes(b"PDF used as an opaque input in the unit test")
+    references = {}
+    for name, group in (("first.jsonl", rows[:2]), ("second.jsonl", rows[2:])):
+        reference = bench / name
+        reference.write_text("\n".join(map(json.dumps, group)), encoding="utf-8")
+        references[str(reference)] = digest(reference)
+    write(
+        snapshot / "download-manifest.json",
+        {
+            "files": [
+                {"path": path.relative_to(snapshot).as_posix()}
+                for path in bench.rglob("*")
+                if path.is_file()
+            ]
+        },
+    )
+    (bench / "extra.jsonl").write_text("Invalid but outside the pinned inventory", encoding="utf-8")
+
+    destination = tmp_path / "run"
+    stage = tmp_path / "stage"
+    cases = [case for _, case in pdf_cases(snapshot) if case["id"].endswith("/shared")]
+    assert {case["prediction"] for case in cases} == {
+        "math/shared_pg1_repeat1.md",
+        "tables/shared_pg1_repeat1.md",
+    }
+    for case in cases:
+        target = destination / "predictions" / case["prediction"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("Markdown from candidate", encoding="utf-8")
+    plan = {"cases": cases, "snapshot": str(snapshot), "reference_sha256": references}
+    assert stage_inputs(destination, plan, stage) == {
+        "first.jsonl": 2,
+        "second.jsonl": 1,
+        "baseline": 1,
+    }
+    assert list(read_tests(stage / "second.jsonl")) == [rows[2]]
+    assert sorted(
+        path.relative_to(stage / "pdfs").as_posix() for path in (stage / "pdfs").rglob("*.pdf")
+    ) == [
+        "math/shared.pdf",
+        "tables/shared.pdf",
+    ]
+
+
+def test_rejects_failed_candidate_and_report_with_wrong_macro_average():
+    counts = "        table_tests.jsonl : 50.0% (1/2 tests)\n"
+    for score in ("FAILED (errors)", "100.0%"):
+        with pytest.raises(ValueError, match="oficial"):
+            parse_official_summary(f"acessilia : Average Score: {score}\n{counts}")
+
+
+def test_reads_padded_group_names_in_official_summary():
+    log = (
+        "acessilia            : Average Score: 75.0% ± 0.0% (average of per-JSONL scores)\n"
+        "    Results by JSONL file:\n"
+        "        arxiv_math.jsonl              : 50.0% (1/2 tests)\n"
+        "        baseline                      : 100.0% (1/1 tests)\n"
+    )
+    assert parse_official_summary(log) == (
+        75.0,
+        {"arxiv_math.jsonl": {"passed": 1, "tests": 2}, "baseline": {"passed": 1, "tests": 1}},
+    )

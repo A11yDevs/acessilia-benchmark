@@ -8,6 +8,7 @@ from pathlib import Path
 from statistics import mean
 from urllib.parse import quote
 
+from .core import olmocr
 from .core.runs import run_reference_hashes
 from .core.scoring import dr_formula_scored_as_text, overall_details, unit_score
 from .io import digest, local_path, read, write
@@ -427,6 +428,24 @@ def _case_quality_summary(destination, plan, artifacts, profile):
     return coverage, case_metrics, case_details, document_metrics
 
 
+def quality_runtime(timings):
+    seconds = sorted(row["seconds"] for row in timings)
+    if not seconds:
+        raise ValueError("Tempos de inferência vazios.")
+    total = sum(seconds)
+    return {
+        "cases": len(timings),
+        "failures": sum(t["status"] != "ok" for t in timings),
+        "total_seconds": total,
+        "p50_seconds_per_window": seconds[math.ceil(len(seconds) * 0.5) - 1],
+        "p95_seconds_per_window": seconds[math.ceil(len(seconds) * 0.95) - 1],
+        "processed_pages_per_minute": sum(t["pages"] for t in timings) * 60 / total
+        if total > 0
+        else None,
+        "failures_by_kind": _failure_counts(timings),
+    }
+
+
 def summarize(destination, plan, artifacts, metrics, profile, evaluation_binding=None):
     manifest_path = destination / "prediction-manifest.json"
     origin = read(manifest_path)["origin"] if manifest_path.is_file() else {"kind": "unknown"}
@@ -494,21 +513,7 @@ def summarize(destination, plan, artifacts, metrics, profile, evaluation_binding
     timing_path = destination / "timings.jsonl"
     if timing_path.exists() and origin["kind"] == "acessilia":
         timings = [json.loads(line) for line in timing_path.read_text().splitlines()]
-        seconds = sorted(row["seconds"] for row in timings)
-        if not seconds:
-            raise ValueError("Tempos de inferência vazios.")
-        total = sum(seconds)
-        summary["runtime"] = {
-            "cases": len(timings),
-            "failures": sum(t["status"] != "ok" for t in timings),
-            "total_seconds": total,
-            "p50_seconds_per_window": seconds[math.ceil(len(seconds) * 0.5) - 1],
-            "p95_seconds_per_window": seconds[math.ceil(len(seconds) * 0.95) - 1],
-            "processed_pages_per_minute": sum(t["pages"] for t in timings) * 60 / total
-            if total > 0
-            else None,
-            "failures_by_kind": _failure_counts(timings),
-        }
+        summary["runtime"] = quality_runtime(timings)
     worst = []
     observed = set()
     block_counts = {}
@@ -838,7 +843,7 @@ def summarize_runtime(destination, plan):
             plan,
             "acessilia",
             rows,
-            formula_diagnostic_cases=_runtime_formula_cases(destination, plan),
+            formula_diagnostic_cases=runtime_formula_cases(destination, plan),
         ),
         "coverage": {
             "planned_cases": len(expected),
@@ -890,9 +895,23 @@ def summarize_runtime(destination, plan):
     seal(artifacts / "summary.json")
 
 
-def _runtime_formula_cases(destination, plan):
+def runtime_formula_cases(destination, plan):
     """Require diagnostics for formula or unlabelled cases, before evaluation exists."""
     references = plan.get("reference_sha256", {})
+    if plan["dataset"] == olmocr.DATASET:
+        formulas = set()
+        for filename, expected in references.items():
+            path = Path(filename)
+            if digest(path) != expected:
+                raise ValueError(f"Referência alterada: {path}")
+            formulas.update(
+                Path(row["pdf"]).with_suffix("").as_posix()
+                for row in olmocr.read_tests(path)
+                if row["type"] == "math"
+            )
+        return {
+            case["id"] for case in plan["cases"] if case["id"] in formulas or not case["references"]
+        }
 
     def pages(path):
         expected = references.get(str(path))

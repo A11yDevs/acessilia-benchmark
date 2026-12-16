@@ -3,16 +3,20 @@
 import os
 import re
 import subprocess
+import tempfile
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ..core.olmocr import DATASET as OLMOCR_DATASET
 from ..core.runs import evaluation_binding, load_plan, validate_predictions
 from ..core.workspace import Workspace
 from ..io import digest, read, seal, write
 from ..processes import run_logged
 from ..reporting import summarize, summarize_runtime
+from . import olmocr
 from .render_tools import environment as render_environment
-from .runtime import evaluator, runtime_versions, uv_environment
+from .runtime import evaluator, olmocr_environment, olmocr_python, runtime_versions, uv_environment
 
 
 def config_for(destination, plan, profile):
@@ -64,38 +68,31 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
     hashes = validate_predictions(destination, plan)
     binding = evaluation_binding(destination, plan, profile)
     repo, spec = evaluator(workspace, plan["dataset"])
-    if not workspace.evaluation_python.is_file():
-        raise ValueError("Ambiente do avaliador ausente; execute setup.")
-    subprocess.run(
-        [
-            "uv",
-            "sync",
-            "--project",
-            str(workspace.root / "evaluation"),
-            "--frozen",
-            "--offline",
-            "--quiet",
-        ],
-        check=True,
-        env=uv_environment(workspace),
-    )
-    env = render_environment(workspace) if profile == "full" else os.environ.copy()
+    ai2 = plan["dataset"] == OLMOCR_DATASET
+    if ai2:
+        env = olmocr_environment(workspace, repo)
+    else:
+        if not workspace.evaluation_python.is_file():
+            raise ValueError("Ambiente do avaliador ausente; execute setup.")
+        subprocess.run(
+            [
+                "uv",
+                "sync",
+                "--project",
+                str(workspace.root / "evaluation"),
+                "--frozen",
+                "--offline",
+                "--quiet",
+            ],
+            check=True,
+            env=uv_environment(workspace),
+        )
+        env = render_environment(workspace) if profile == "full" else os.environ.copy()
     versions = runtime_versions(workspace, profile, plan["dataset"], env=env)
     artifacts = destination / profile
     if artifacts.exists():
         raise ValueError("Avaliação já existe; preserve os artefatos e use uma nova rodada.")
     artifacts.mkdir()
-    (artifacts / "result").mkdir()
-    config = config_for(destination, plan, profile)
-    write(artifacts / "config.json", config)
-    command = [
-        str(workspace.evaluation_python),
-        str(repo / spec["entrypoint"]),
-        "--config",
-        str(artifacts / "config.json"),
-    ]
-    if plan["dataset"] == "drdocbench-dev":
-        command += ["--save_name", "benchmark"]
     env.update(
         {
             "HF_HOME": str(workspace.root / "data/.cache/huggingface-eval"),
@@ -115,7 +112,6 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
             path.relative_to(workspace.root).as_posix(): digest(path)
             for path in (workspace.root / "src/acessilia_benchmark").rglob("*.py")
         },
-        "command": command,
         "predictions_sha256": hashes,
         "evaluation_binding": binding,
         "environment_lock_sha256": plan["environment_lock_sha256"],
@@ -124,21 +120,42 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
     }
     write(artifacts / "execution.json", metadata)
     try:
-        result = run_logged(
-            command, artifacts / "evaluator.log", cwd=artifacts, env=env, timeout=timeout
-        )
-    except (OSError, subprocess.SubprocessError) as error:
+        with ExitStack() as stack:
+            if ai2:
+                stage = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=artifacts)))
+                expected = olmocr.stage_inputs(destination, plan, stage)
+                write(artifacts / "config.json", {"expected_tests_by_group": expected})
+                command = olmocr.command_for(workspace, spec, stage, artifacts)
+            else:
+                (artifacts / "result").mkdir()
+                write(artifacts / "config.json", config_for(destination, plan, profile))
+                command = [
+                    str(workspace.evaluation_python),
+                    str(repo / spec["entrypoint"]),
+                    "--config",
+                    str(artifacts / "config.json"),
+                ]
+                if plan["dataset"] == "drdocbench-dev":
+                    command += ["--save_name", "benchmark"]
+            metadata["command"] = command
+            write(artifacts / "execution.json", metadata)
+            if ai2:
+                olmocr.preflight(olmocr_python(workspace), artifacts, env)
+            result = run_logged(
+                command, artifacts / "evaluator.log", cwd=artifacts, env=env, timeout=timeout
+            )
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
         metadata.update(status="failed", failure_kind="evaluator_launch", error=str(error))
         write(artifacts / "execution.json", metadata)
         seal(artifacts / "execution.json")
         raise ValueError(
-            "Não foi possível iniciar o avaliador; consulte execution.json."
+            f"Não foi possível iniciar o avaliador: {error}. Consulte execution.json."
         ) from error
     metadata.update(
         seconds=result.seconds, returncode=result.returncode, timed_out=result.timed_out
     )
     metric_files = list((artifacts / "result").glob("*_metric_result.json"))
-    if result.returncode != 0 or result.timed_out or len(metric_files) != 1:
+    if result.returncode != 0 or result.timed_out or (not ai2 and len(metric_files) != 1):
         metadata["status"] = "failed"
         metadata["failure_kind"] = (
             "evaluator_timeout"
@@ -153,11 +170,14 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
     try:
         load_plan(workspace, name)
         validate_predictions(destination, plan)
-        metrics = read(metric_files[0])
-        validate_metrics(artifacts, metrics)
-        if profile == "full":
-            validate_cdm(artifacts, metrics)
-        summarize(destination, plan, artifacts, metrics, profile, evaluation_binding=binding)
+        if ai2:
+            olmocr.summarize(destination, plan, artifacts, expected, profile, binding)
+        else:
+            metrics = read(metric_files[0])
+            validate_metrics(artifacts, metrics)
+            if profile == "full":
+                validate_cdm(artifacts, metrics)
+            summarize(destination, plan, artifacts, metrics, profile, evaluation_binding=binding)
         seal(artifacts / "summary.json")
         metadata["artifacts_sha256"] = {
             path.relative_to(artifacts).as_posix(): digest(path)
@@ -165,6 +185,15 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
             if path.name != "execution.json"
         }
         metadata["artifacts_sha256"]["report.html"] = digest(artifacts / "report.html")
+        if ai2:
+            for filename in (
+                "failed-tests.jsonl",
+                "report.md",
+                "evaluator.log",
+                "evaluator-preflight.log",
+            ):
+                if (artifacts / filename).is_file():
+                    metadata["artifacts_sha256"][filename] = digest(artifacts / filename)
         metadata["status"] = "ok"
         write(artifacts / "execution.json", metadata)
     except (ValueError, OSError, KeyError) as error:
@@ -175,7 +204,10 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
     seal(artifacts / "execution.json")
     summary = read(artifacts / "summary.json")
     if summary.get("overall") is not None:
-        print(f"Overall local: {summary['overall']:.4f}")
+        if ai2:
+            print(f"Score oficial Ai2: {summary['overall']:.1f}%")
+        else:
+            print(f"Overall local: {summary['overall']:.4f}")
     print(f"Avaliação concluída → {artifacts / 'report.md'}")
 
 

@@ -363,6 +363,28 @@ def render_evaluation_html(summary, plan):
     return _page(heading, body)
 
 
+def render_olmocr_html(summary, plan):
+    title = "Avaliação oficial do olmOCR-Bench"
+    origin = summary["prediction_origin"]
+    rows = [
+        (group, row["passed"], row["tests"], _score_meter(row["passed"] / row["tests"], 1))
+        for group, row in sorted(summary["by_group"].items())
+    ]
+    details = (
+        '<a href="failed-tests.jsonl">Testes que falharam</a>'
+        if any(row["passed"] < row["tests"] for row in summary["by_group"].values())
+        else ""
+    )
+    body = f"""<h1>{title}</h1>
+<p>{len(plan["cases"])} PDFs · revisão {_text(plan["dataset_revision"])} ·
+perfil {_text(summary["profile"])} · previsões {_text(origin.get("label", origin["kind"]))}</p>
+<h2>Score oficial da Ai2</h2>
+<p>{summary["overall"]:.1f}% · média das taxas de aprovação por grupo</p>
+{_table(("Grupo", "Aprovados", "Total", "Taxa"), rows)}
+<p><a href="evaluator.log">Saída do avaliador oficial</a> {details}</p>"""
+    return _page(title, body)
+
+
 def render_comparison_html(result):
     """Render aggregate, group, document, case and provenance details offline."""
     globals_ = _metric_rows(result, "global")
