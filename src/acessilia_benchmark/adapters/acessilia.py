@@ -50,9 +50,11 @@ def main():
     structure_execution = None
     with tempfile.TemporaryDirectory(prefix="acessilia-benchmark-") as temporary:
         source = images[0]
+        input_representation = "original_pdf" if source.suffix.lower() == ".pdf" else "image"
         if len(images) > 1:
             source = Path(temporary) / "window.pdf"
             pack_images(images, source)
+            input_representation = "lossless_raster_pdf_72dpi"
         if args.engine == "structure":
             from scripts.bench.core import payload_to_canonical
 
@@ -139,7 +141,7 @@ def main():
             )
         },
         "prediction_sha256": hashlib.sha256(markdown.encode()).hexdigest(),
-        "input_representation": "image" if len(images) == 1 else "lossless_raster_pdf_72dpi",
+        "input_representation": input_representation,
     }
     args.output.with_suffix(".metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
 

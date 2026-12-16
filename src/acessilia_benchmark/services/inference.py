@@ -8,6 +8,7 @@ import shutil
 from pathlib import Path
 
 from ..adapters import acessilia
+from ..core.olmocr import DATASET as OLMOCR_DATASET
 from ..core.runs import freeze_predictions, load_plan
 from ..core.workspace import Workspace
 from ..io import digest, local_path, read, seal, verify_seal, write
@@ -85,7 +86,11 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
         "python": str(selected),
         "interpreter": interpreter,
         "toolbox_runtime": toolbox["identity"],
-        "input_representation": "original image; lossless raster PDF for 2-page windows",
+        "input_representation": (
+            "original single-page PDF"
+            if plan["dataset"] == OLMOCR_DATASET
+            else "original image; lossless raster PDF for 2-page windows"
+        ),
         "cache": "isolated Core storage; external provider caches follow server configuration",
         "mode": "normal",
         "engine": engine,
