@@ -61,7 +61,7 @@ uv run --extra datasets acessilia-benchmark run drdocbench-dev \
 
 Por padrão, roda todos os casos. `--limit N` reduz a amostra; `--seed 42`
 define uma seleção determinística. O perfil automático escolhe `full` para
-Dr.DocBench dev e OmniDocBench, e `runtime` para Dr.DocBench test. Também é
+Dr.DocBench dev, OmniDocBench e olmOCR-Bench, e `runtime` para Dr.DocBench test. Também é
 possível executar cada etapa separadamente:
 
 ```bash
@@ -146,6 +146,39 @@ de uma chamada real ao modelo.
 em timeout, mas uma requisição já enviada pode continuar no servidor. Rodadas
 incompletas não são pontuadas. Modelos, serviços externos e caches precisam ser
 controlados à parte para reproduzir a inferência.
+
+## olmOCR-Bench completo
+
+```bash
+uv run --extra datasets acessilia-benchmark run olmocr-bench --acessilia-repo ../acessilia
+```
+
+Sem `--limit`, a rodada inclui os 1.403 PDFs originais de uma página. Com
+`--limit`, a amostra usa a categoria dos PDFs e a seed para distribuir os casos.
+Para baixar, preparar e verificar o avaliador separadamente:
+
+```bash
+uv run --extra datasets acessilia-datasets download olmocr-bench
+uv run acessilia-datasets verify olmocr-bench
+uv run acessilia-benchmark setup olmocr-bench
+uv run acessilia-benchmark smoke olmocr-bench --run check-olmocr
+```
+
+O `setup` instala as dependências fixadas do avaliador e o Chromium do Playwright
+em `vendor/`. A máquina também precisa das bibliotecas de sistema do Chromium.
+`basic` e `full` executam o mesmo protocolo oficial da Ai2, com KaTeX para fórmulas.
+`smoke` usa Markdown sintético para verificar a infraestrutura.
+
+O `evaluate` registra o score oficial da Ai2, que é a média das taxas de aprovação
+dos grupos, incluindo os testes básicos que o avaliador acrescenta aos PDFs que
+precisam deles. A rodada exporta relatórios Markdown e HTML, o resumo JSON, a
+saída do avaliador e, quando há falhas, os testes que falharam em JSONL. Para
+alimentar `import-predictions` com Markdown de outra ferramenta, siga os caminhos
+`prediction` de `plan.json`. `compare` usa a mesma amostra e compara o score e as
+taxas por grupo. [Avaliador oficial da Ai2](https://github.com/allenai/olmocr/tree/v0.4.0/olmocr/bench).
+
+[Dados oficiais](https://huggingface.co/datasets/allenai/olmOCR-bench) ·
+[Avaliador oficial](https://github.com/allenai/olmocr/tree/v0.4.0/olmocr/bench).
 
 ## Importar previsões
 
