@@ -167,6 +167,8 @@ def load_plan(workspace: Workspace, name, *, check_lock=True):
         raise ValueError("Plano inválido: fixture/casos.")
     spec = load_registry(workspace)[plan["dataset"]]
     validate_run_selection(destination, plan, spec)
+    if plan["dataset"] == olmocr.DATASET:
+        olmocr.verify_plan_inventory(plan, spec)
     if len({case["id"] for case in plan["cases"]}) != len(plan["cases"]):
         raise ValueError("IDs de casos duplicados.")
     for case in plan["cases"]:

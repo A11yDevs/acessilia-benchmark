@@ -230,6 +230,9 @@ o setup para calcular métricas de qualidade.
 O `setup` instala as dependências fixadas do avaliador e o Chromium do Playwright
 em `vendor/`. A máquina também precisa das bibliotecas de sistema do Chromium.
 `basic` e `full` executam o mesmo protocolo oficial da Ai2, com KaTeX para fórmulas.
+O catálogo fixa o SHA-256 do inventário olmOCR por revisão, calculado sobre as
+linhas ordenadas de caminho, tamanho e SHA-256 de cada arquivo. A verificação
+também se aplica a planos antigos ao carregar a rodada.
 O avaliador é extraído dos blobs da revisão fixada sem filtros locais do Git.
 Cada avaliação usa um cache KaTeX temporário exclusivo, descartado ao terminar.
 `smoke` usa Markdown sintético para verificar a infraestrutura.

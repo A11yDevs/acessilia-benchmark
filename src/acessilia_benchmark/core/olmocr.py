@@ -2,10 +2,10 @@
 
 import json
 from collections import defaultdict
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from ..io import local_path, read
-from .catalog import MANIFEST
+from .catalog import MANIFEST, check_inventory
 
 DATASET = "olmocr-bench"
 REQUIREMENTS = "evaluation/olmocr-requirements.txt"
@@ -17,6 +17,19 @@ def read_tests(path):
         for line in stream:
             if line.strip():
                 yield json.loads(line)
+
+
+def verify_plan_inventory(plan, spec):
+    """Also protect runs prepared before the inventory was pinned."""
+    snapshot = Path(plan["snapshot"])
+    files = read(snapshot / MANIFEST)["files"]
+    check_inventory(DATASET, spec, files)
+    expected = {row["path"]: row["sha256"] for row in files}
+    for key in ("input_sha256", "reference_sha256"):
+        for path, checksum in plan[key].items():
+            relative = Path(path).relative_to(snapshot).as_posix()
+            if expected.get(relative) != checksum:
+                raise ValueError("Arquivo do plano divergente do inventário canônico olmOCR.")
 
 
 def pdf_cases(snapshot):

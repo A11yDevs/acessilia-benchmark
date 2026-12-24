@@ -110,3 +110,43 @@ def test_olmocr_report_titles_identify_selfchecks(tmp_path, fixture):
         assert ("Avaliação oficial do olmOCR-Bench" in report) != fixture
         if fixture:
             assert report.index("NÃO É SCORE DO ACESSILIA") < report.index("Score oficial da Ai2")
+
+
+def test_pinned_inventory_rejects_rehashed_annotations(workspace):
+    import hashlib
+
+    from acessilia_benchmark.core.catalog import MANIFEST, verify
+    from acessilia_benchmark.core.olmocr import DATASET, verify_plan_inventory
+
+    root = workspace.data / DATASET / "fixture"
+    path = root / "bench_data/example.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text('{"max_diffs":5}\n')
+    row = {"path": "bench_data/example.jsonl", "bytes": path.stat().st_size, "sha256": digest(path)}
+    identity = {"repo_id": "example", "revision": "fixture", "split": "benchmark"}
+    manifest = dict(identity, schema_version=1, dataset_id=DATASET, files=[row])
+    write(root / MANIFEST, manifest)
+    canonical = json.dumps(
+        [[row["path"], row["bytes"], row["sha256"]]], separators=(",", ":")
+    ).encode()
+    spec = dict(
+        identity,
+        expected_files=1,
+        expected_bytes=row["bytes"],
+        inventory_sha256=hashlib.sha256(canonical).hexdigest(),
+    )
+    verify(DATASET, spec, workspace.data)
+    path.write_text('{"max_diffs":0}\n')
+    plan = {
+        "snapshot": str(root),
+        "input_sha256": {},
+        "reference_sha256": {str(path): digest(path)},
+    }
+    with pytest.raises(ValueError, match="inventário canônico"):
+        verify_plan_inventory(plan, spec)
+    row["sha256"] = digest(path)
+    write(root / MANIFEST, manifest)
+    with pytest.raises(ValueError, match="Inventário olmOCR"):
+        verify(DATASET, spec, workspace.data)
+    with pytest.raises(ValueError, match="Inventário olmOCR"):
+        verify_plan_inventory(plan, spec)
