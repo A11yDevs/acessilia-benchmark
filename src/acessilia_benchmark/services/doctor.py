@@ -110,11 +110,9 @@ def diagnose(
             continue
         requires_shared |= name != OLMOCR_DATASET
         try:
-            checkout, locked = evaluator(workspace, name)
+            _, locked = evaluator(workspace, name)
             if name == OLMOCR_DATASET:
-                runtime_versions(
-                    workspace, "full", name, env=olmocr_environment(workspace, checkout)
-                )
+                runtime_versions(workspace, "full", name, env=olmocr_environment(workspace))
             result["evaluators"][name] = {"ok": True, "commit": locked["commit"]}
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             result["evaluators"][name] = {"ok": False, "error": str(error)}

@@ -10,6 +10,7 @@ from acessilia_benchmark.core.workspace import Workspace
 from acessilia_benchmark.services.evaluation import olmocr_cache_home
 from acessilia_benchmark.services.runtime import (
     evaluator,
+    export_olmocr,
     olmocr_environment,
     olmocr_python,
     runtime_versions,
@@ -20,10 +21,12 @@ from acessilia_benchmark.services.runtime import (
 def test_equivalent_mathml_without_xml_fallback(tmp_path):
     workspace = Workspace(Path(__file__).resolve().parents[2])
     repo, spec = evaluator(workspace, DATASET)
-    env = olmocr_environment(workspace, repo)
+    env = olmocr_environment(workspace)
     versions = runtime_versions(workspace, "full", DATASET, env=env)
     home = olmocr_cache_home(Workspace(tmp_path), spec["commit"], versions)
     env["HOME"] = str(home)
+    export_olmocr(repo, spec["commit"], tmp_path / "source")
+    env["PYTHONPATH"] = str(tmp_path / "source")
     program = r"""
 from olmocr.bench.katex.render import compare_rendered_equations, render_equation
 
@@ -49,8 +52,7 @@ assert not compare_rendered_equations(render_equation("x"), different)
 @pytest.mark.integration
 def test_preflight_rejects_full_chromium_without_headless_shell(tmp_path):
     workspace = Workspace(Path(__file__).resolve().parents[2])
-    repo, _ = evaluator(workspace, DATASET)
-    env = olmocr_environment(workspace, repo)
+    env = olmocr_environment(workspace)
     full = next(Path(env["PLAYWRIGHT_BROWSERS_PATH"]).glob("chromium-*"))
     (tmp_path / full.name).symlink_to(full, target_is_directory=True)
     env["PLAYWRIGHT_BROWSERS_PATH"] = str(tmp_path)

@@ -1,10 +1,12 @@
 """Pinned evaluator checkout and Python runtime management."""
 
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
+import tarfile
 
 from ..core.catalog import load_registry
 from ..core.olmocr import DATASET as OLMOCR_DATASET
@@ -41,9 +43,35 @@ def olmocr_python(workspace):
     return workspace.root / "vendor/olmocr-env/bin/python"
 
 
-def olmocr_environment(workspace, repo):
-    return os.environ | {
-        "PYTHONPATH": str(repo),
+def export_olmocr(repo, commit, target):
+    """Only the pinned package may enter the evaluator's import path."""
+    data = subprocess.check_output(
+        [
+            "git",
+            "--no-replace-objects",
+            "-C",
+            str(repo),
+            "archive",
+            "--format=tar",
+            commit,
+            "--",
+            "olmocr",
+        ]
+    )
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        for member in archive:
+            if not (member.isfile() or member.isdir()):
+                raise ValueError(f"Entrada inesperada no avaliador Ai2: {member.name}")
+            archive.extract(member, target, filter="data")
+
+
+def olmocr_environment(workspace):
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    env.pop("PYTHONHOME", None)
+    return env | {
+        "PYTHONSAFEPATH": "1",
+        "PYTHONNOUSERSITE": "1",
         "PYTHONDONTWRITEBYTECODE": "1",
         "PLAYWRIGHT_BROWSERS_PATH": str(workspace.root / "vendor/olmocr-browsers"),
     }
@@ -128,7 +156,7 @@ def setup(workspace: Workspace, dataset=None):
             subprocess.run(
                 [str(python), "-m", "playwright", "install", "chromium"],
                 check=True,
-                env=olmocr_environment(workspace, repo),
+                env=olmocr_environment(workspace),
             )
     if dataset == OLMOCR_DATASET:
         print("Avaliador Ai2 e Chromium preparados.")
@@ -175,11 +203,13 @@ def validate_olmocr_packages(workspace, packages):
 
 def runtime_versions(workspace: Workspace, profile, dataset=None, *, env=None):
     ai2 = dataset == OLMOCR_DATASET
+    if ai2 and env is None:
+        evaluator(workspace, dataset)
     python = olmocr_python(workspace) if ai2 else workspace.evaluation_python
     env = (
         env
         if env is not None
-        else olmocr_environment(workspace, evaluator(workspace, dataset)[0])
+        else olmocr_environment(workspace)
         if ai2
         else (render_environment(workspace) if profile == "full" else os.environ.copy())
     )

@@ -18,7 +18,14 @@ from ..processes import run_logged
 from ..reporting import summarize, summarize_runtime
 from . import olmocr
 from .render_tools import environment as render_environment
-from .runtime import evaluator, olmocr_environment, olmocr_python, runtime_versions, uv_environment
+from .runtime import (
+    evaluator,
+    export_olmocr,
+    olmocr_environment,
+    olmocr_python,
+    runtime_versions,
+    uv_environment,
+)
 
 
 def olmocr_cache_home(workspace, commit, versions):
@@ -82,7 +89,7 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
     repo, spec = evaluator(workspace, plan["dataset"])
     ai2 = plan["dataset"] == OLMOCR_DATASET
     if ai2:
-        env = olmocr_environment(workspace, repo)
+        env = olmocr_environment(workspace)
     else:
         if not workspace.evaluation_python.is_file():
             raise ValueError("Ambiente do avaliador ausente; execute setup.")
@@ -137,6 +144,9 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
         with ExitStack() as stack:
             if ai2:
                 stage = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=artifacts)))
+                source = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=artifacts)))
+                export_olmocr(repo, spec["commit"], source)
+                env["PYTHONPATH"] = str(source)
                 tests = olmocr.stage_inputs(destination, plan, stage)
                 write(
                     artifacts / "config.json",
