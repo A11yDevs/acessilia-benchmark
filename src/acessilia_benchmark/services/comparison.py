@@ -5,6 +5,7 @@ import math
 from collections import defaultdict
 from pathlib import PurePosixPath
 
+from ..core.olmocr import DATASET as OLMOCR_DATASET
 from ..core.runs import evaluation_binding, load_plan, single_page, validate_predictions
 from ..core.scoring import dr_formula_scored_as_text
 from ..io import digest, local_path, read, verify_seal, write
@@ -383,6 +384,11 @@ def compare(
             for kind in sorted(base_failures.keys() | candidate_failures.keys())
         }
     if profile != "runtime":
+        if left_plan["dataset"] == OLMOCR_DATASET:
+            expected = {case["id"] for case in left_plan["cases"]}
+            for summary in (left, right):
+                if set(summary.get("case_metrics", {})) != expected:
+                    raise ValueError("Métricas por PDF incompletas. Reavalie as rodadas olmOCR.")
         unexpected = {
             label: _unexpected_scored_cases(summary)
             for label, summary in (("base", left), ("candidate", right))

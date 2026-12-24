@@ -4,7 +4,7 @@ import pytest
 
 from acessilia_benchmark.core.olmocr import pdf_cases, read_tests
 from acessilia_benchmark.io import digest, write
-from acessilia_benchmark.services.olmocr import parse_official_summary, stage_inputs
+from acessilia_benchmark.services.olmocr import group_counts, parse_official_summary, stage_inputs
 
 
 def test_stage_keeps_matching_assertions_and_counts_only_generated_baselines(tmp_path):
@@ -49,7 +49,10 @@ def test_stage_keeps_matching_assertions_and_counts_only_generated_baselines(tmp
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("Markdown from candidate", encoding="utf-8")
     plan = {"cases": cases, "snapshot": str(snapshot), "reference_sha256": references}
-    assert stage_inputs(destination, plan, stage) == {
+    tests = stage_inputs(destination, plan, stage)
+    assert tests["tables/shared.pdf_baseline"] == ("tables/shared.pdf", "baseline")
+    assert tests["native"] == ("math/shared.pdf", "second.jsonl")
+    assert group_counts(tests) == {
         "first.jsonl": 2,
         "second.jsonl": 1,
         "baseline": 1,

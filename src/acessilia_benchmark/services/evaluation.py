@@ -133,8 +133,11 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
         with ExitStack() as stack:
             if ai2:
                 stage = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=artifacts)))
-                expected = olmocr.stage_inputs(destination, plan, stage)
-                write(artifacts / "config.json", {"expected_tests_by_group": expected})
+                tests = olmocr.stage_inputs(destination, plan, stage)
+                write(
+                    artifacts / "config.json",
+                    {"expected_tests_by_group": olmocr.group_counts(tests)},
+                )
                 command = olmocr.command_for(workspace, spec, stage, artifacts)
             else:
                 (artifacts / "result").mkdir()
@@ -181,7 +184,7 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
         load_plan(workspace, name)
         validate_predictions(destination, plan)
         if ai2:
-            olmocr.summarize(destination, plan, artifacts, expected, profile, binding)
+            olmocr.summarize(destination, plan, artifacts, tests, profile, binding)
         else:
             metrics = read(metric_files[0])
             validate_metrics(artifacts, metrics)

@@ -175,7 +175,10 @@ precisam deles. A rodada exporta relatórios Markdown e HTML, o resumo JSON, a
 saída do avaliador e, quando há falhas, os testes que falharam em JSONL. Para
 alimentar `import-predictions` com Markdown de outra ferramenta, siga os caminhos
 `prediction` de `plan.json`. `compare` usa a mesma amostra e compara o score e as
-taxas por grupo. [Avaliador oficial da Ai2](https://github.com/allenai/olmocr/tree/v0.4.0/olmocr/bench).
+taxas por grupo e por PDF. Cada PDF inclui todos os seus testes, inclusive a
+baseline. Uma queda acima da tolerância em qualquer PDF aciona
+`--fail-on-regression`, mesmo quando outro PDF melhora. Relatórios antigos sem
+métricas por PDF exigem nova avaliação. [Avaliador oficial da Ai2](https://github.com/allenai/olmocr/tree/v0.4.0/olmocr/bench).
 
 [Dados oficiais](https://huggingface.co/datasets/allenai/olmOCR-bench) ·
 [Avaliador oficial](https://github.com/allenai/olmocr/tree/v0.4.0/olmocr/bench).

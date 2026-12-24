@@ -3,6 +3,7 @@
 import json
 import re
 import shutil
+from collections import Counter
 from pathlib import Path
 
 from ..core.olmocr import CANDIDATE, read_tests
@@ -27,23 +28,57 @@ def stage_inputs(destination, plan, stage):
         prediction.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(local_path(destination / "predictions", case["prediction"]), prediction)
 
-    counts = {}
+    tests = {}
     existing_baselines = set()
     for path in sorted(map(Path, plan["reference_sha256"])):
         lines = []
         for row in read_tests(path):
             if row["pdf"] not in selected:
                 continue
+            if row["id"] in tests:
+                raise ValueError(f"ID de teste Ai2 duplicado: {row['id']}")
+            tests[row["id"]] = (row["pdf"], path.name)
             lines.append(json.dumps(row, ensure_ascii=False) + "\n")
             if row["type"] == "baseline":
                 existing_baselines.add(row["pdf"])
         if lines:
             (stage / path.name).write_text("".join(lines), encoding="utf-8")
-            counts[path.name] = len(lines)
-    generated_baselines = len(selected - existing_baselines)
-    if generated_baselines:
-        counts["baseline"] = generated_baselines
-    return counts
+    for pdf in sorted(selected - existing_baselines):
+        # The pinned Ai2 evaluator adds this assertion when the PDF has no baseline.
+        test_id = f"{pdf}_baseline"
+        if test_id in tests:
+            raise ValueError(f"ID de baseline Ai2 duplicado: {test_id}")
+        tests[test_id] = (pdf, "baseline")
+    return tests
+
+
+def group_counts(tests):
+    return Counter(group for _, group in tests.values())
+
+
+def case_metrics(tests, failures, by_group):
+    if {group: row["tests"] for group, row in by_group.items()} != group_counts(tests):
+        raise ValueError("Cobertura do avaliador Ai2 divergente das anotações da amostra.")
+    failed_ids = set()
+    failed_groups = Counter()
+    failed_pdfs = Counter()
+    for row in failures:
+        test_id = row["id"]
+        if test_id not in tests or test_id in failed_ids:
+            raise ValueError(f"Falha Ai2 desconhecida ou duplicada: {test_id}")
+        pdf, group = tests[test_id]
+        if row["pdf"] != pdf:
+            raise ValueError(f"PDF divergente para o teste Ai2: {test_id}")
+        failed_ids.add(test_id)
+        failed_groups[group] += 1
+        failed_pdfs[pdf] += 1
+    if any(failed_groups[g] != r["tests"] - r["passed"] for g, r in by_group.items()):
+        raise ValueError("Contagem de falhas por grupo divergente do resumo oficial da Ai2.")
+    totals = Counter(pdf for pdf, _ in tests.values())
+    return {
+        pdf.removesuffix(".pdf"): {"olmocr": {"pass_rate": (total - failed_pdfs[pdf]) / total}}
+        for pdf, total in totals.items()
+    }
 
 
 def preflight(python, cwd, env):
@@ -101,18 +136,12 @@ def parse_official_summary(output):
     return float(score[1]), by_group
 
 
-def summarize(destination, plan, artifacts, expected, profile, binding):
+def summarize(destination, plan, artifacts, tests, profile, binding):
     score, by_group = parse_official_summary(
         (artifacts / "evaluator.log").read_text(encoding="utf-8")
     )
-    if {group: row["tests"] for group, row in by_group.items()} != expected:
-        raise ValueError("Cobertura do avaliador Ai2 divergente das anotações da amostra.")
     failed = artifacts / "failed-tests.jsonl"
-    failed_ids = [row["id"] for row in read_tests(failed)] if failed.is_file() else []
-    if len(set(failed_ids)) != len(failed_ids) or len(failed_ids) != sum(
-        row["tests"] - row["passed"] for row in by_group.values()
-    ):
-        raise ValueError("Contagem de falhas divergente do resumo oficial da Ai2.")
+    per_pdf = case_metrics(tests, read_tests(failed) if failed.is_file() else (), by_group)
     origin = binding["prediction_origin"]
     summary = {
         "fixture": plan["fixture"],
@@ -125,6 +154,7 @@ def summarize(destination, plan, artifacts, expected, profile, binding):
             group: {"pass_rate": row["passed"] / row["tests"]} for group, row in by_group.items()
         },
         "by_group": by_group,
+        "case_metrics": per_pdf,
         "processing": processing_assessment(
             destination,
             plan,
