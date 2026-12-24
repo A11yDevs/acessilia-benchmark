@@ -279,7 +279,8 @@ uv run acessilia-benchmark import-predictions --run base-reavaliada \
     --source runs/base-antiga/predictions --label "Reavaliação de base-antiga"
 ```
 
-Ao reconhecer uma rodada em `predictions/`, o importador exige o manifesto
+O importador procura evidências de rodada junto à pasta informada e ao destino
+de links simbólicos, mesmo após renomeação. Se encontrar uma rodada, exige o manifesto
 original selado e confere os caminhos e hashes antes de concluir a cópia.
 A cada migração, o novo manifesto preserva a origem, os hashes dos manifestos
 anteriores e, para o Core, o commit, a engine e a política de cache. Importações

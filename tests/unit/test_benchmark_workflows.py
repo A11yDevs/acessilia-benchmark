@@ -680,3 +680,49 @@ def test_migration_rejects_unverified_and_synthetic_origins(workspace, dataset_f
     if origin["kind"] == "imported":
         with pytest.raises(ValueError, match="proveniência|cache do Core"):
             comparison.require_isolated_core_cache(src)
+
+
+@pytest.mark.parametrize("layout", ["renamed", "outgoing", "incoming"])
+@pytest.mark.parametrize("kind", ["selfcheck", "legacy", "valid"])
+def test_import_checks_both_parents_regardless_of_folder_name(
+    workspace, dataset_factory, layout, kind
+):
+    dataset_factory()
+    src, plan = imported(workspace, "original")
+    folder = src / "predictions"
+    if kind == "selfcheck":
+        freeze_predictions(src, plan, {"kind": "selfcheck"})
+    elif kind == "legacy":
+        write(src / "system.json", {"engine": "pipeline", "cache": "legacy"})
+        freeze_predictions(src, plan, {"kind": "acessilia"})
+    if layout == "renamed":
+        folder = folder.rename(src / "markdown")
+    elif layout == "outgoing":
+        target = folder.rename(workspace.root / "storage")
+        folder.symlink_to(target, target_is_directory=True)
+    else:
+        link = workspace.root / "alias"
+        link.symlink_to(folder, target_is_directory=True)
+        folder = link
+    dst, _ = prepare(workspace, "omnidocbench", "new", workspace.data, 0, 42)
+    if kind == "valid":
+        import_predictions(workspace, "new", folder, "migration")
+        assert read(dst / "prediction-manifest.json")["origin"]["provenance"]["manifests"] == [
+            digest(src / "prediction-manifest.json")
+        ]
+    else:
+        with pytest.raises(ValueError, match="smoke|cache do Core"):
+            import_predictions(workspace, "new", folder, "migration")
+        assert not (dst / "predictions").exists()
+
+
+def test_import_refuses_conflicting_manifests_across_symlink(workspace, dataset_factory):
+    dataset_factory()
+    first, _ = imported(workspace, "first")
+    second, _ = imported(workspace, "second")
+    alias = first / "alias"
+    alias.symlink_to(second / "predictions", target_is_directory=True)
+    dst, _ = prepare(workspace, "omnidocbench", "new", workspace.data, 0, 42)
+    with pytest.raises(ValueError, match="Manifestos de origem conflitantes"):
+        import_predictions(workspace, "new", alias, "migration")
+    assert not (dst / "predictions").exists()

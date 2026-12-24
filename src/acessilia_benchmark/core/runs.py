@@ -347,17 +347,21 @@ def import_predictions(workspace, name, source, label):
     destination, plan = load_plan(workspace, name)
     if plan["fixture"]:
         raise ValueError("Não importe previsões em uma autoverificação.")
-    original = source.resolve()
-    run = original.parent
-    manifest = run / "prediction-manifest.json"
-    provenance = {"source": "external", "manifests": []}
     source_manifest = None
-    if original.name == "predictions":
+    provenance = {"source": "external", "manifests": []}
+    # A symlink can move predictions outside the run or point into another run.
+    # Inspect both parents, including renamed folders beside a sealed manifest.
+    parents = {source.absolute().parent.resolve(), source.resolve().parent}
+    for run in sorted(parents):
+        manifest = run / "prediction-manifest.json"
         if manifest.is_file():
             verify_seal(manifest)
-            source_manifest = read(manifest)
-            provenance = _provenance(run, source_manifest)
-            provenance["manifests"].append(digest(manifest))
+            candidate = read(manifest)
+            if source_manifest is not None and source_manifest != candidate:
+                raise ValueError("Manifestos de origem conflitantes no caminho de importação.")
+            source_manifest = candidate
+            provenance = _provenance(run, candidate)
+            provenance = {**provenance, "manifests": [*provenance["manifests"], digest(manifest)]}
         elif any(
             (run / marker).exists()
             for marker in (
