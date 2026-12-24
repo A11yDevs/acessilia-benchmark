@@ -1,7 +1,5 @@
 """Execute pinned official evaluators against complete predictions."""
 
-import hashlib
-import json
 import os
 import re
 import subprocess
@@ -28,10 +26,9 @@ from .runtime import (
 )
 
 
-def olmocr_cache_home(workspace, commit, versions):
-    # Ai2 stores KaTeX results under Path.home(), ignoring XDG_CACHE_HOME.
-    identity = json.dumps([commit, versions], sort_keys=True).encode()
-    return workspace.root / "vendor/olmocr-cache" / hashlib.sha256(identity).hexdigest()
+def olmocr_cache_home(artifacts):
+    # Ai2 stores its SQLite cache under Path.home(), ignoring XDG_CACHE_HOME.
+    return tempfile.TemporaryDirectory(dir=artifacts, prefix="katex-")
 
 
 def config_for(destination, plan, profile):
@@ -108,8 +105,6 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
         )
         env = render_environment(workspace) if profile == "full" else os.environ.copy()
     versions = runtime_versions(workspace, profile, plan["dataset"], env=env)
-    if ai2:
-        env["HOME"] = str(olmocr_cache_home(workspace, spec["commit"], versions))
     artifacts = destination / profile
     if artifacts.exists():
         raise ValueError("Avaliação já existe; preserve os artefatos e use uma nova rodada.")
@@ -143,6 +138,7 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
     try:
         with ExitStack() as stack:
             if ai2:
+                env["HOME"] = stack.enter_context(olmocr_cache_home(artifacts))
                 stage = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=artifacts)))
                 source = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=artifacts)))
                 export_olmocr(repo, spec["commit"], source)

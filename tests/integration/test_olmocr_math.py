@@ -22,9 +22,7 @@ def test_equivalent_mathml_without_xml_fallback(tmp_path):
     workspace = Workspace(Path(__file__).resolve().parents[2])
     repo, spec = evaluator(workspace, DATASET)
     env = olmocr_environment(workspace)
-    versions = runtime_versions(workspace, "full", DATASET, env=env)
-    home = olmocr_cache_home(Workspace(tmp_path), spec["commit"], versions)
-    env["HOME"] = str(home)
+    runtime_versions(workspace, "full", DATASET, env=env)
     export_olmocr(repo, spec["commit"], tmp_path / "source")
     env["PYTHONPATH"] = str(tmp_path / "source")
     program = r"""
@@ -37,16 +35,31 @@ assert all("semantics" in eq.mathml for eq in (first, second, different))
 assert compare_rendered_equations(first, second)
 assert not compare_rendered_equations(render_equation("x"), different)
 """
-    result = subprocess.run(
-        [str(olmocr_python(workspace)), "-c", program],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=90,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "Error parsing MathML" not in result.stdout
-    assert (home / ".cache/olmocr/bench/equations/cache.db").is_file()
+    import sqlite3
+
+    def render(home):
+        result = subprocess.run(
+            [str(olmocr_python(workspace)), "-c", program],
+            env=env | {"HOME": home},
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Error parsing MathML" not in result.stdout
+        db = Path(home) / ".cache/olmocr/bench/equations/cache.db"
+        assert db.is_file()
+        return db
+
+    with olmocr_cache_home(tmp_path) as first:
+        db = render(first)
+        with sqlite3.connect(db) as connection:
+            assert (
+                connection.execute("UPDATE equations SET error='modified', mathml=''").rowcount > 0
+            )
+        connection.close()
+        with olmocr_cache_home(tmp_path) as second:
+            assert render(second) != db
 
 
 @pytest.mark.integration
