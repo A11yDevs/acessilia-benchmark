@@ -1,5 +1,7 @@
 """Execute pinned official evaluators against complete predictions."""
 
+import hashlib
+import json
 import os
 import re
 import subprocess
@@ -17,6 +19,12 @@ from ..reporting import summarize, summarize_runtime
 from . import olmocr
 from .render_tools import environment as render_environment
 from .runtime import evaluator, olmocr_environment, olmocr_python, runtime_versions, uv_environment
+
+
+def olmocr_cache_home(workspace, commit, versions):
+    # Ai2 stores KaTeX results under Path.home(), ignoring XDG_CACHE_HOME.
+    identity = json.dumps([commit, versions], sort_keys=True).encode()
+    return workspace.root / "vendor/olmocr-cache" / hashlib.sha256(identity).hexdigest()
 
 
 def config_for(destination, plan, profile):
@@ -89,6 +97,8 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
         )
         env = render_environment(workspace) if profile == "full" else os.environ.copy()
     versions = runtime_versions(workspace, profile, plan["dataset"], env=env)
+    if ai2:
+        env["HOME"] = str(olmocr_cache_home(workspace, spec["commit"], versions))
     artifacts = destination / profile
     if artifacts.exists():
         raise ValueError("Avaliação já existe; preserve os artefatos e use uma nova rodada.")

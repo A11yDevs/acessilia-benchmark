@@ -7,13 +7,23 @@ import pytest
 
 from acessilia_benchmark.core.olmocr import DATASET
 from acessilia_benchmark.core.workspace import Workspace
-from acessilia_benchmark.services.runtime import evaluator, olmocr_environment, olmocr_python
+from acessilia_benchmark.services.evaluation import olmocr_cache_home
+from acessilia_benchmark.services.runtime import (
+    evaluator,
+    olmocr_environment,
+    olmocr_python,
+    runtime_versions,
+)
 
 
 @pytest.mark.integration
 def test_equivalent_mathml_without_xml_fallback(tmp_path):
     workspace = Workspace(Path(__file__).resolve().parents[2])
-    repo, _ = evaluator(workspace, DATASET)
+    repo, spec = evaluator(workspace, DATASET)
+    env = olmocr_environment(workspace, repo)
+    versions = runtime_versions(workspace, "full", DATASET, env=env)
+    home = olmocr_cache_home(Workspace(tmp_path), spec["commit"], versions)
+    env["HOME"] = str(home)
     program = r"""
 from olmocr.bench.katex.render import compare_rendered_equations, render_equation
 
@@ -26,10 +36,11 @@ assert not compare_rendered_equations(render_equation("x"), different)
 """
     result = subprocess.run(
         [str(olmocr_python(workspace)), "-c", program],
-        env=olmocr_environment(workspace, repo) | {"HOME": str(tmp_path)},
+        env=env,
         capture_output=True,
         text=True,
         timeout=90,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Error parsing MathML" not in result.stdout
+    assert (home / ".cache/olmocr/bench/equations/cache.db").is_file()
