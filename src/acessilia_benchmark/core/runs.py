@@ -45,7 +45,7 @@ def prepare(
     cases = [] if dr_fixed else list(ordered_cases(workspace, dataset, data_dir, seed, window_size))
     if selection_file:
         selection_bytes = Path(selection_file).expanduser().read_bytes()
-        selection_manifest = json.loads(selection_bytes)
+        selection_manifest = json.loads(selection_bytes.decode("utf-8"))
         cases = selection_cases(selection_manifest, dataset, snapshot, spec, cases)
     if fixture:
 

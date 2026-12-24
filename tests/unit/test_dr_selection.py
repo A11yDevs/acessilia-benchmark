@@ -277,3 +277,16 @@ def test_prepare_rejects_inconsistent_metadata(workspace, dr_selection_file, fie
             workspace, dr_selection.DATASET, "invalid", workspace.data, 0, 42, selection_file=path
         )
     assert not workspace.run_dir("invalid").exists()
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-8-sig"])
+def test_prepare_rejects_unreadable_selection_before_writing(
+    workspace, dr_selection_file, encoding
+):
+    path, _ = dr_selection_file
+    path.write_bytes(path.read_text(encoding="utf-8").encode(encoding))
+    with pytest.raises(ValueError):
+        prepare(
+            workspace, dr_selection.DATASET, "invalid", workspace.data, 0, 42, selection_file=path
+        )
+    assert not workspace.run_dir("invalid").exists()

@@ -87,7 +87,7 @@ confere o hash do inventário canônico, a ordem dos IDs e a curadoria de cada
 janela. Isso inclui a fase, a faixa e a pontuação de dificuldade e todos os
 dados de continuidade, inclusive a evidência textual. O gerador e a preparação
 também validam o conteúdo completo do manifesto, incluindo critérios, atributos
-e totais da amostra. A comparação
+e totais da amostra. Use o arquivo original em UTF-8 sem BOM. A comparação
 entre rodadas exige o mesmo arquivo, byte a byte.
 
 Rodadas com identificadores anteriores não passam pela revalidação. Para usar
