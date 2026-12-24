@@ -187,6 +187,49 @@ métricas por PDF exigem nova avaliação. [Avaliador oficial da Ai2](https://gi
 [Dados oficiais](https://huggingface.co/datasets/allenai/olmOCR-bench) ·
 [Avaliador oficial](https://github.com/allenai/olmocr/tree/v0.4.0/olmocr/bench).
 
+### Reavaliar rodadas antigas do olmOCR-Bench
+
+Se `compare` indicar que faltam métricas por PDF, preserve a rodada original
+inteira, inclusive planos, previsões, relatórios e evidências de inferência.
+`evaluate` recusa sobrescrever um perfil já avaliado. Para cada rodada, escolha
+um nome novo e use a mesma revisão do dataset, amostra, seed e perfil.
+
+No exemplo, substitua `base-antiga` e `base-reavaliada` pelos nomes das rodadas.
+Copie `limit` e `seed` do `plan.json` original (zero inclui todos os PDFs).
+Use `basic` se esse era o perfil original.
+
+```bash
+uv run acessilia-benchmark prepare olmocr-bench --run base-reavaliada --limit 8 --seed 42
+```
+
+Confira `dataset_revision`, os IDs e a ordem de `cases` nos dois planos.
+Mesmo com a mesma seed, versões antigas podem ter escolhido PDFs diferentes.
+Se a amostra divergir, pare aqui. Para uma amostra nova, gere previsões novas.
+
+```bash
+uv run acessilia-benchmark import-predictions --run base-reavaliada \
+    --source runs/base-antiga/predictions --label "Reavaliação de base-antiga"
+```
+
+Confira se o campo `files` dos dois arquivos `prediction-manifest.json`
+contém os mesmos caminhos e hashes. Só prossiga se coincidirem.
+
+```bash
+uv run acessilia-benchmark evaluate --run base-reavaliada --profile full
+```
+
+A nova rodada
+registra previsões importadas. Consulte a original para tempos, diagnósticos
+e autoria da inferência. Para autoverificações, execute `smoke olmocr-bench`
+com outro `--run` em vez de importar as previsões sintéticas.
+
+Repita para a candidata com a mesma versão do Benchmark e do avaliador.
+Compare apenas as novas rodadas com o mesmo perfil.
+
+```bash
+uv run acessilia-benchmark compare base-reavaliada candidata-reavaliada --profile full
+```
+
 ## Importar previsões
 
 Depois de `prepare`, use `import-predictions` em vez de `predict`:

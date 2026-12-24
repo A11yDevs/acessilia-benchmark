@@ -60,7 +60,7 @@ def test_swapped_failures_trigger_case_regression_and_cli_exit(workspace, monkey
         cli.main()
     assert exc.value.code == 1
     del candidate["case_metrics"]
-    with pytest.raises(ValueError, match="por PDF"):
+    with pytest.raises(ValueError, match="por PDF.*novas rodadas.*evaluation/README"):
         compare_summaries(workspace, monkeypatch, base, candidate)
 
 

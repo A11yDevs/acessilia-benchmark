@@ -388,7 +388,10 @@ def compare(
             expected = {case["id"] for case in left_plan["cases"]}
             for summary in (left, right):
                 if set(summary.get("case_metrics", {})) != expected:
-                    raise ValueError("Métricas por PDF incompletas. Reavalie as rodadas olmOCR.")
+                    raise ValueError(
+                        "Métricas por PDF incompletas. Reavalie em novas rodadas olmOCR "
+                        "sem sobrescrever as originais. Consulte evaluation/README.md."
+                    )
         unexpected = {
             label: _unexpected_scored_cases(summary)
             for label, summary in (("base", left), ("candidate", right))
