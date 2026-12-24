@@ -168,8 +168,13 @@ def summarize(destination, plan, artifacts, tests, profile, binding):
         summary["system"] = read(destination / "system.json")
         summary["runtime"] = quality_runtime(read(destination / "inference.json")["cases"])
     write(artifacts / "summary.json", summary)
+    title = (
+        "AUTOVERIFICAÇÃO DO olmOCR-Bench COM MARKDOWN SINTÉTICO — NÃO É SCORE DO ACESSILIA"
+        if plan["fixture"]
+        else "Avaliação oficial do olmOCR-Bench"
+    )
     lines = [
-        "# Avaliação oficial do olmOCR-Bench",
+        f"# {title}",
         "",
         f"{len(plan['cases'])} PDFs · perfil `{profile}` · previsões `{origin.get('label', origin['kind'])}`",
         f"Revisão do dataset `{plan['dataset_revision']}`.",
@@ -187,4 +192,6 @@ def summarize(destination, plan, artifacts, tests, profile, binding):
     if failed.is_file():
         lines += ["", "[Testes que falharam](failed-tests.jsonl)"]
     (artifacts / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    (artifacts / "report.html").write_text(render_olmocr_html(summary, plan), encoding="utf-8")
+    (artifacts / "report.html").write_text(
+        render_olmocr_html(summary, plan, title), encoding="utf-8"
+    )

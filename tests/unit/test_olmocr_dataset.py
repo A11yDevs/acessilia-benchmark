@@ -84,3 +84,29 @@ def test_reads_padded_group_names_in_official_summary():
         75.0,
         {"arxiv_math.jsonl": {"passed": 1, "tests": 2}, "baseline": {"passed": 1, "tests": 1}},
     )
+
+
+@pytest.mark.parametrize("fixture", [True, False])
+def test_olmocr_report_titles_identify_selfchecks(tmp_path, fixture):
+    from acessilia_benchmark.services.olmocr import summarize
+
+    plan = {
+        "fixture": fixture,
+        "dataset": "olmocr-bench",
+        "dataset_revision": "r",
+        "unique_pages": 1,
+        "cases": [{"id": "a", "references": []}],
+    }
+    binding = {"prediction_origin": {"kind": "selfcheck" if fixture else "imported"}}
+    (tmp_path / "evaluator.log").write_text(
+        "acessilia : Average Score: 100.0%\n  baseline : 100.0% (1/1 tests)\n",
+        encoding="utf-8",
+    )
+    summarize(tmp_path, plan, tmp_path, {"a": ("a.pdf", "baseline")}, "basic", binding)
+    for suffix in ("md", "html"):
+        report = (tmp_path / f"report.{suffix}").read_text(encoding="utf-8")
+        assert ("AUTOVERIFICAÇÃO" in report) == fixture
+        assert ("NÃO É SCORE DO ACESSILIA" in report) == fixture
+        assert ("Avaliação oficial do olmOCR-Bench" in report) != fixture
+        if fixture:
+            assert report.index("NÃO É SCORE DO ACESSILIA") < report.index("Score oficial da Ai2")
