@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -135,6 +136,27 @@ def setup(workspace: Workspace, dataset=None):
     print("Avaliadores e ambiente Python preparados com as versões fixadas.")
 
 
+def validate_olmocr_packages(workspace, packages):
+    """Check every exact pin using normalized Python distribution names."""
+
+    def normalize(name):
+        return re.sub(r"[-_.]+", "-", name).lower()
+
+    installed = {normalize(name): version for name, version in packages.items()}
+    requirements = workspace.root / OLMOCR_REQUIREMENTS
+    for line in requirements.read_text(encoding="utf-8").splitlines():
+        pin = line.partition("#")[0].strip()
+        if not pin:
+            continue
+        name, _, version = pin.partition("==")
+        actual = installed.get(normalize(name))
+        if not version or actual != version:
+            raise ValueError(
+                f"Ambiente Ai2 divergente: esperado {pin}, encontrado {actual or 'ausente'}; "
+                "execute setup olmocr-bench."
+            )
+
+
 def runtime_versions(workspace: Workspace, profile, dataset=None, *, env=None):
     ai2 = dataset == OLMOCR_DATASET
     python = olmocr_python(workspace) if ai2 else workspace.evaluation_python
@@ -161,6 +183,8 @@ def runtime_versions(workspace: Workspace, profile, dataset=None, *, env=None):
             env=env,
         )
     )
+    if ai2:
+        validate_olmocr_packages(workspace, versions["packages"])
     if profile == "full" and not ai2:
         render_lock = workspace.root / "evaluation/render-tools.lock.json"
         versions["render_environment"] = {
