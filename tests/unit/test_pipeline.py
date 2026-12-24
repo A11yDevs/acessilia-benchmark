@@ -188,3 +188,21 @@ def test_cli_defaults_use_complete_dataset_and_auto_profile(
         assert args[4] == 0
     else:
         assert args[2] == "auto"
+
+
+def test_clean_omni_setup_skips_dr_node_dependency(workspace, steps, monkeypatch):
+    from acessilia_benchmark.io import write
+    from acessilia_benchmark.services import render_tools
+
+    monkeypatch.setattr(pipeline, "install_render_tools", render_tools.install)
+    monkeypatch.setattr(render_tools.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(render_tools.shutil, "which", lambda _: "/bin/dpkg-deb")
+    node = {"path": "match-at.tgz", "kind": "node", "url": "file:///missing"}
+    lock = {"artifacts": [node]}
+    write(workspace.root / "evaluation/render-tools.lock.json", lock)
+    (workspace.data / "tools").mkdir()
+    pipeline.run_dataset(workspace, "omnidocbench", Path("/core"))
+    assert not (workspace.root / "vendor/DrDocBench").exists()
+    assert not (workspace.data / "tools/match-at.tgz").exists()
+    assert list(render_tools.required_artifacts(lock, "drdocbench-dev")) == [node]
+    assert list(render_tools.required_artifacts(lock, None)) == [node]

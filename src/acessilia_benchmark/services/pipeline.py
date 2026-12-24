@@ -87,7 +87,7 @@ def run_dataset(
     if not skip_setup:
         setup(workspace, dataset)
         if profile == "full" and dataset != OLMOCR_DATASET:
-            install_render_tools(workspace)
+            install_render_tools(workspace, dataset)
     if profile != "runtime":
         runtime_versions(workspace, profile, dataset)
     prepare(

@@ -14,6 +14,7 @@ from ..core.workspace import Workspace
 from ..io import digest, read
 from ..processes import git
 from .render_tools import environment as render_environment
+from .render_tools import required_artifacts
 
 EVALUATION_PYTHON_VERSION = "3.11.17"
 
@@ -195,7 +196,7 @@ def runtime_versions(workspace: Workspace, profile, dataset=None, *, env=None):
             versions["render_tools_lock_sha256"] = digest(render_lock)
             versions["local_render_artifacts"] = {
                 item["path"]: digest(workspace.root / "data/tools" / item["path"])
-                for item in read(render_lock)["artifacts"]
+                for item in required_artifacts(read(render_lock), dataset)
                 if (workspace.root / "data/tools" / item["path"]).is_file()
             }
         for command in (("pdflatex", "--version"), ("gs", "--version"), ("magick", "--version")):
