@@ -125,6 +125,7 @@ def test_import_is_sealed_and_does_not_claim_acessilia(workspace, dataset_factor
     assert read(destination / "prediction-manifest.json")["origin"] == {
         "kind": "imported",
         "label": "external-model",
+        "provenance": {"source": "external", "manifests": []},
     }
     (destination / "predictions" / filename).write_text("modified", encoding="utf-8")
     with pytest.raises(ValueError, match="alteradas"):

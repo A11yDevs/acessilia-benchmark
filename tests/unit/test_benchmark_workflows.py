@@ -627,3 +627,56 @@ def test_runtime_cache_warning(workspace, partial, engine, cache, warn):
     assert ("Cache do Core legado" in html.read_text()) is warn
     if warn:
         assert result["processing_review"] is True
+
+
+def test_chained_import_keeps_core_evidence(workspace, dataset_factory):
+    dataset_factory()
+    evaluated(
+        workspace,
+        "root",
+        system={"engine": "pipeline", "cache": ISOLATED_CORE_CACHE, "commit": "abc"},
+    )
+    parent = workspace.run_dir("root")
+    hashes = []
+    for name in ("one", "two"):
+        hashes.append(digest(parent / "prediction-manifest.json"))
+        dst, _ = prepare(workspace, "omnidocbench", name, workspace.data, 0, 42)
+        import_predictions(workspace, name, parent / "predictions", name)
+        comparison.require_isolated_core_cache(dst)
+        assert read(dst / "prediction-manifest.json")["origin"]["provenance"] == {
+            "source": "acessilia",
+            "engine": "pipeline",
+            "cache": ISOLATED_CORE_CACHE,
+            "commit": "abc",
+            "manifests": hashes,
+        }
+        parent = dst
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        {"kind": "imported", "label": "legacy"},
+        {
+            "kind": "imported",
+            "provenance": {
+                "source": "acessilia",
+                "engine": "pipeline",
+                "cache": "legacy",
+                "manifests": ["a" * 64],
+            },
+        },
+        {"kind": "selfcheck", "label": "synthetic"},
+    ],
+)
+def test_migration_rejects_unverified_and_synthetic_origins(workspace, dataset_factory, origin):
+    dataset_factory()
+    src, plan = imported(workspace, "old")
+    freeze_predictions(src, plan, origin)
+    dst, _ = prepare(workspace, "omnidocbench", "new", workspace.data, 0, 42)
+    with pytest.raises(ValueError, match="proveniência|cache do Core|smoke"):
+        import_predictions(workspace, "new", src / "predictions", "migration")
+    assert not (dst / "predictions").exists()
+    if origin["kind"] == "imported":
+        with pytest.raises(ValueError, match="proveniência|cache do Core"):
+            comparison.require_isolated_core_cache(src)

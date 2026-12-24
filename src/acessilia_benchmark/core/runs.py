@@ -1,5 +1,6 @@
 """Create immutable evaluation plans and validate artifacts."""
 
+import re
 import shutil
 import tempfile
 from datetime import UTC, datetime
@@ -285,27 +286,59 @@ def evaluation_binding(destination, plan, profile, *, source_hashes=None):
     }
 
 
-def require_isolated_core_cache(destination):
-    """Use the sealed inference evidence, not the report's copy of system data."""
-    path = destination / "prediction-manifest.json"
-    verify_seal(path)
-    manifest = read(path)
-    if manifest["origin"]["kind"] != "acessilia":
-        return manifest
+def _check_cache(system):
+    if system.get("engine") == "structure":
+        return
+    if system.get("engine") != "pipeline" or system.get("cache") != ISOLATED_CORE_CACHE:
+        raise ValueError(
+            "Rodada sem garantia de isolamento do cache do Core. "
+            "Execute uma nova inferência e avaliação em outra rodada."
+        )
+
+
+def _provenance(destination, manifest):
+    origin = manifest["origin"]
+    kind = origin["kind"]
+    if kind == "imported":
+        provenance = origin.get("provenance") or {}
+        parents = provenance.get("manifests")
+        if (
+            provenance.get("source") not in ("external", "acessilia")
+            or not isinstance(parents, list)
+            or not all(isinstance(h, str) and re.fullmatch("[0-9a-f]{64}", h) for h in parents)
+            or (provenance["source"] == "acessilia" and not parents)
+        ):
+            raise ValueError(
+                "Importação sem proveniência verificável. Volte à origem ou execute uma nova inferência."
+            )
+        if provenance["source"] == "acessilia":
+            _check_cache(provenance)
+        return provenance
+    if kind != "acessilia":
+        raise ValueError("Origem inválida para migração. Para autoverificação execute smoke.")
     system_path = destination / "system.json"
     if not system_path.is_file() or manifest.get("evidence", {}).get("system.json") != digest(
         system_path
     ):
         raise ValueError("Sistema da inferência ausente ou alterado. Execute uma nova inferência.")
     system = read(system_path)
-    if system.get("engine") == "structure":
-        return manifest
-    if system.get("engine") != "pipeline" or system.get("cache") != ISOLATED_CORE_CACHE:
-        raise ValueError(
-            f"Rodada {destination.name} sem garantia de isolamento do cache do Core. "
-            "Execute uma nova inferência e avaliação em outra rodada."
-        )
-    return manifest
+    _check_cache(system)
+    return {
+        "source": "acessilia",
+        "engine": system["engine"],
+        "cache": system.get("cache"),
+        "commit": system.get("commit"),
+        "manifests": [],
+    }
+
+
+def require_isolated_core_cache(destination):
+    """Check sealed origin evidence even after successive imports."""
+    path = destination / "prediction-manifest.json"
+    verify_seal(path)
+    manifest = read(path)
+    if manifest["origin"]["kind"] != "selfcheck":
+        _provenance(destination, manifest)
 
 
 def import_predictions(workspace, name, source, label):
@@ -315,10 +348,14 @@ def import_predictions(workspace, name, source, label):
     original = source.resolve()
     run = original.parent
     manifest = run / "prediction-manifest.json"
+    provenance = {"source": "external", "manifests": []}
     source_manifest = None
     if original.name == "predictions":
         if manifest.is_file():
-            source_manifest = require_isolated_core_cache(run)
+            verify_seal(manifest)
+            source_manifest = read(manifest)
+            provenance = _provenance(run, source_manifest)
+            provenance["manifests"].append(digest(manifest))
         elif any(
             (run / marker).exists()
             for marker in (
@@ -348,4 +385,6 @@ def import_predictions(workspace, name, source, label):
             if digest(target) != expected:
                 raise ValueError("Previsão alterada durante a importação.")
         stage.rename(output)
-    freeze_predictions(destination, plan, {"kind": "imported", "label": label})
+    freeze_predictions(
+        destination, plan, {"kind": "imported", "label": label, "provenance": provenance}
+    )

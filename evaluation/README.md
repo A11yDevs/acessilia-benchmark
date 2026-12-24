@@ -276,6 +276,11 @@ uv run acessilia-benchmark import-predictions --run base-reavaliada \
 
 Ao reconhecer uma rodada em `predictions/`, o importador exige o manifesto
 original selado e confere os caminhos e hashes antes de concluir a cópia.
+A cada migração, o novo manifesto preserva a origem, os hashes dos manifestos
+anteriores e, para o Core, o commit, a engine e a política de cache. Importações
+antigas sem proveniência verificável não podem ser reimportadas nem comparadas
+por qualidade. Volte à origem confiável ou repita a inferência. Previsões de
+autoverificação não podem ser migradas. Execute `smoke` novamente.
 Preserve também os arquivos de evidência. Markdown externo avulso continua
 aceito, mas não comprova a política de cache da inferência.
 
