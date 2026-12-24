@@ -9,7 +9,7 @@ from pathlib import Path
 
 from ..adapters import acessilia
 from ..core.olmocr import DATASET as OLMOCR_DATASET
-from ..core.runs import freeze_predictions, load_plan
+from ..core.runs import ISOLATED_CORE_CACHE, freeze_predictions, load_plan
 from ..core.workspace import Workspace
 from ..io import digest, local_path, read, seal, verify_seal, write
 from ..processes import git, run_logged
@@ -92,7 +92,7 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
             else "original image; lossless raster PDF for 2-page windows"
         ),
         "cache": (
-            "per-invocation temporary Core cache; external provider caches follow server configuration"
+            ISOLATED_CORE_CACHE
             if engine == "pipeline"
             else "external provider caches follow server configuration"
         ),

@@ -8,7 +8,9 @@ from pathlib import Path
 import pytest
 
 from acessilia_benchmark.core.runs import (
+    ISOLATED_CORE_CACHE,
     evaluation_binding,
+    freeze_predictions,
     import_predictions,
     prepare,
     validate_predictions,
@@ -43,8 +45,19 @@ def evaluated(
     document_metrics=None,
     source_hashes=None,
     dataset="omnidocbench",
+    system=None,
 ):
     destination, plan = imported(workspace, name, dataset=dataset, limit=limit)
+    if system is not None:
+        write(destination / "system.json", system)
+        evidence = {
+            "status": "ok",
+            "system_sha256": digest(destination / "system.json"),
+            "cases": [{"id": case["id"], "status": "ok"} for case in plan["cases"]],
+        }
+        write(destination / "inference.json", evidence)
+        seal(destination / "inference.json")
+        freeze_predictions(destination, plan, {"kind": "acessilia"})
     artifacts = destination / "basic"
     binding = evaluation_binding(destination, plan, "basic", source_hashes=source_hashes)
     summary = {
@@ -500,3 +513,27 @@ def test_structure_rejects_two_page_input_before_provider_calls(workspace, datas
         inference.predict(
             workspace, "two", workspace.root, None, engine="structure", provider="docling"
         )
+
+
+@pytest.mark.parametrize("legacy", [("base",), ("candidate",), ("base", "candidate")])
+def test_quality_rejects_legacy_inference_cache(workspace, dataset_factory, legacy):
+    dataset_factory()
+    for name in ("base", "candidate"):
+        policy = (
+            "isolated Core storage; external provider caches follow server configuration"
+            if name in legacy
+            else ISOLATED_CORE_CACHE
+        )
+        evaluated(workspace, name, system={"engine": "pipeline", "cache": policy})
+    with pytest.raises(ValueError, match="cache do Core.*nova inferência"):
+        comparison.compare(workspace, "base", "candidate", "basic")
+    prepare(workspace, "omnidocbench", "replay", workspace.data, 0, 42)
+    with pytest.raises(ValueError, match="nova inferência"):
+        import_predictions(workspace, "replay", workspace.run_dir(legacy[0]) / "predictions", "old")
+
+
+def test_quality_accepts_isolated_pipeline_and_structure(workspace, dataset_factory):
+    dataset_factory()
+    evaluated(workspace, "base", system={"engine": "pipeline", "cache": ISOLATED_CORE_CACHE})
+    evaluated(workspace, "candidate", system={"engine": "structure"})
+    assert comparison.compare(workspace, "base", "candidate", "basic")["verdict"] == "no_regression"

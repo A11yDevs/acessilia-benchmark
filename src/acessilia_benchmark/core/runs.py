@@ -18,6 +18,10 @@ from .selection import (
 )
 from .workspace import Workspace
 
+ISOLATED_CORE_CACHE = (
+    "per-invocation temporary Core cache; external provider caches follow server configuration"
+)
+
 
 def environment_lock(workspace, dataset):
     return workspace.root / (
@@ -280,10 +284,35 @@ def evaluation_binding(destination, plan, profile, *, source_hashes=None):
     }
 
 
+def require_isolated_core_cache(destination):
+    """Use the sealed inference evidence, not the report's copy of system data."""
+    path = destination / "prediction-manifest.json"
+    verify_seal(path)
+    manifest = read(path)
+    if manifest["origin"]["kind"] != "acessilia":
+        return
+    system_path = destination / "system.json"
+    if not system_path.is_file() or manifest.get("evidence", {}).get("system.json") != digest(
+        system_path
+    ):
+        raise ValueError("Sistema da inferência ausente ou alterado. Execute uma nova inferência.")
+    system = read(system_path)
+    if system.get("engine") == "structure":
+        return
+    if system.get("engine") != "pipeline" or system.get("cache") != ISOLATED_CORE_CACHE:
+        raise ValueError(
+            f"Rodada {destination.name} sem garantia de isolamento do cache do Core. "
+            "Execute uma nova inferência e avaliação em outra rodada."
+        )
+
+
 def import_predictions(workspace, name, source, label):
     destination, plan = load_plan(workspace, name)
     if plan["fixture"]:
         raise ValueError("Não importe previsões em uma autoverificação.")
+    original = source.resolve()
+    if original.name == "predictions" and (original.parent / "prediction-manifest.json").is_file():
+        require_isolated_core_cache(original.parent)
     prediction_hashes(source, plan)
     output = destination / "predictions"
     if output.exists():

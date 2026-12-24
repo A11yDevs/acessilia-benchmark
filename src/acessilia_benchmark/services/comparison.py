@@ -6,7 +6,13 @@ from collections import defaultdict
 from pathlib import PurePosixPath
 
 from ..core.olmocr import DATASET as OLMOCR_DATASET
-from ..core.runs import evaluation_binding, load_plan, single_page, validate_predictions
+from ..core.runs import (
+    evaluation_binding,
+    load_plan,
+    require_isolated_core_cache,
+    single_page,
+    validate_predictions,
+)
 from ..core.scoring import dr_formula_scored_as_text
 from ..io import digest, local_path, read, verify_seal, write
 
@@ -59,6 +65,7 @@ def _load(workspace, name, profile):
         if timings != evidence["cases"]:
             raise ValueError("Tempos divergentes da inferência.")
     else:
+        require_isolated_core_cache(destination)
         prediction_hashes = validate_predictions(destination, plan)
         verify_seal(artifacts / "execution.json")
         execution = read(artifacts / "execution.json")

@@ -190,6 +190,11 @@ não lê nem altera o cache de processamento do checkout em `var/temp/cache`.
 Essa medida não altera caches remotos dos provedores. Para comparar versões
 avaliadas antes dessa correção, execute novas inferências em novas rodadas.
 Reavaliar o Markdown antigo mantém eventuais respostas reutilizadas.
+Por isso, `compare` nos perfis de qualidade e a importação direta da pasta
+`predictions` de uma rodada do Benchmark recusam inferências da pipeline sem
+evidência de cache isolado em `system.json`. Não copie o Markdown para contornar
+essa verificação. Para arquivos externos, a origem precisa ser verificada
+por quem os fornece. A engine `structure` não usa o cache de processamento do Core.
 
 O adaptador desativa dry-run e recusa estados inválidos. O
 commit do Core, dependências, configuração não secreta e identidade reportada
@@ -242,6 +247,10 @@ métricas por PDF exigem nova avaliação. [Avaliador oficial da Ai2](https://gi
 [Avaliador oficial](https://github.com/allenai/olmocr/tree/v0.4.0/olmocr/bench).
 
 ### Reavaliar rodadas antigas do olmOCR-Bench
+
+Se a inferência usou o cache compartilhado do Core ou não há evidência de
+isolamento da pipeline, prepare outra rodada e repita `predict` e `evaluate`.
+A migração por importação abaixo só vale para previsões de origem confiável.
 
 Se `compare` indicar que faltam métricas por PDF, preserve a rodada original
 inteira, inclusive planos, previsões, relatórios e evidências de inferência.
