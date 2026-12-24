@@ -1,11 +1,13 @@
 """Validation and application of the fixed, difficulty-balanced OmniDocBench sample."""
 
 import hashlib
+import json
 import math
 from collections import Counter
 from pathlib import Path
 
 from ..io import digest, read
+from . import dr_selection
 
 POLICY = "omnidocbench-80-difficulty-diverse-v3"
 SAMPLE_SIZE = 80
@@ -14,6 +16,48 @@ DIFFICULTY_QUOTAS = {"facil": 4, "medio": 6, "dificil": 6}
 CATEGORY_SIZE = sum(DIFFICULTY_QUOTAS.values())
 DIMENSIONS = ("source", "language", "layout", "source_language")
 SELECTION_FILENAME = "selection.json"
+
+
+def parse_selection_manifest(data: bytes):
+    def unique_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"Chave JSON duplicada no manifesto de seleção: {key!r}")
+            result[key] = value
+        return result
+
+    return json.loads(data.decode("utf-8"), object_pairs_hook=unique_keys)
+
+
+def validate_selection_options(dataset, limit, seed, window_size, *, fixture=False):
+    if fixture:
+        raise ValueError("A seleção fixa não pode ser usada em autoverificações.")
+    if dataset not in {"omnidocbench", dr_selection.DATASET}:
+        raise ValueError("--selection-file está disponível para OmniDocBench e Dr.DocBench dev.")
+    if limit:
+        raise ValueError("A seleção fixa já define os casos da rodada; não combine com --limit.")
+    if seed != 42:
+        raise ValueError("A seleção fixa usa --seed 42.")
+    if dataset == dr_selection.DATASET and window_size != dr_selection.WINDOW_SIZE:
+        raise ValueError("O DrDocBench-48 requer --window-size 2.")
+
+
+def selection_cases(manifest, dataset, snapshot, spec, cases=None):
+    """Validate a fixed selection, optionally applying it to native Omni cases."""
+    if dataset == dr_selection.DATASET:
+        return dr_selection.validate_manifest(manifest, snapshot, spec)
+    annotations = snapshot / "OmniDocBench.json"
+    rows_by_id = validate_manifest(
+        manifest, dataset, spec["revision"], digest(annotations), cases, read(annotations)
+    )
+    if cases is None:
+        return None
+    by_id = {case["id"]: case for case in cases}
+    return [
+        {**by_id[case_id], "selection_group": case_selection(*rows_by_id[case_id])}
+        for case_id in manifest["case_ids"]
+    ]
 
 
 def _count_map(value, field):
@@ -386,7 +430,7 @@ def manifest_identity(manifest, path):
     }
 
 
-def validate_run_selection(destination, plan):
+def validate_run_selection(destination, plan, spec):
     """Bind the copied selection, original annotations, and case labels to a plan."""
     selection = plan.get("selection")
     if selection is None:
@@ -398,11 +442,32 @@ def validate_run_selection(destination, plan):
     path = destination / SELECTION_FILENAME
     if not path.is_file() or digest(path) != selection.get("manifest_sha256"):
         raise ValueError("Manifesto de seleção ausente ou alterado.")
+    manifest = parse_selection_manifest(path.read_bytes())
     snapshot = Path(plan["snapshot"])
+    if plan["dataset"] == dr_selection.DATASET:
+        cases = dr_selection.validate_manifest(manifest, snapshot, spec)
+        if plan["cases"] != cases:
+            raise ValueError("Casos ou ordem da rodada divergem do manifesto DrDocBench-48.")
+        if (
+            dr_selection.manifest_identity(manifest, path) != selection
+            or plan["dataset_revision"] != manifest["dataset_revision"]
+            or plan["seed"] != manifest["seed"]
+            or plan["window_size"] != manifest["window_size"]
+            or plan["windows"] != manifest["count"]
+            or plan["unique_pages"] != manifest["unique_pages"]
+            or plan["limit"]
+            or plan["fixture"]
+        ):
+            raise ValueError("Identidade do manifesto DrDocBench-48 diverge do plano.")
+        for key, expected in dr_selection.plan_hashes(manifest, snapshot).items():
+            if plan[key] != expected:
+                raise ValueError(
+                    "Hashes do plano divergem dos arquivos do manifesto DrDocBench-48."
+                )
+        return
     annotations = snapshot / "OmniDocBench.json"
     if not annotations.is_file() or digest(annotations) != selection.get("annotation_sha256"):
         raise ValueError("Anotações do manifesto de seleção ausentes ou alteradas.")
-    manifest = read(path)
     original_records = read(annotations)
     rows_by_id = validate_manifest(
         manifest,

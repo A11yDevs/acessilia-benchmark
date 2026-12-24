@@ -29,6 +29,13 @@ Dr.DocBench usa duas páginas por caso por padrão. Use `--window-size 1` para
 comparar páginas individuais ou alinhar a unidade com uma submissão. No Omni,
 cada caso sempre representa uma página.
 
+## Reproduzir a seleção DrDocBench-48
+
+Passe `--selection-file selections/drdocbench-48.json` a `prepare` ou `run` com
+o dataset `drdocbench-dev`. O manifesto fixa a ordem e os arquivos das 48
+janelas de duas páginas. Para comparar rodadas, use a mesma seleção e perfil.
+Os comandos e os critérios de cobertura estão no [guia de avaliação](../evaluation/README.md#seleção-fixa-drdocbench-48).
+
 ## Reproduzir o split OmniDocBench-80
 
 O manifesto `selections/omnidocbench-80.json` fixa 80 páginas da revisão
