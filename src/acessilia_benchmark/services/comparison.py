@@ -7,6 +7,7 @@ from pathlib import PurePosixPath
 
 from ..core.olmocr import DATASET as OLMOCR_DATASET
 from ..core.runs import (
+    ISOLATED_CORE_CACHE,
     evaluation_binding,
     load_plan,
     require_isolated_core_cache,
@@ -62,6 +63,7 @@ def _load(workspace, name, profile):
         timings = [
             json.loads(line) for line in (destination / "timings.jsonl").read_text().splitlines()
         ]
+        summary["system"] = read(destination / "system.json")
         if timings != evidence["cases"]:
             raise ValueError("Tempos divergentes da inferência.")
     else:
@@ -493,6 +495,17 @@ def compare(
             "largest_regressions": [],
             "largest_improvements": [],
         }
+        result["cache_warnings"] = {}
+        for side, system in result["systems"].items():
+            if system.get("engine") == "structure":
+                continue
+            if system.get("engine") != "pipeline" or system.get("cache") != ISOLATED_CORE_CACHE:
+                result["processing_review"] = True
+                result["cache_warnings"][side] = (
+                    "Cache do Core legado ou sem isolamento comprovado. "
+                    "Os tempos podem incluir respostas reutilizadas. "
+                    "Repita a inferência antes de comparar desempenho."
+                )
         result["verdict"] = "runtime_only"
         result["scope"] = "Inclui tentativas, falhas e retomadas; não avalia qualidade."
     runs_root = (workspace.root / "runs").resolve()

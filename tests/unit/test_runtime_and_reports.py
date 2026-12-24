@@ -8,7 +8,7 @@ import pytest
 from PIL import Image
 
 from acessilia_benchmark.adapters.acessilia import pack_images
-from acessilia_benchmark.core.runs import prepare
+from acessilia_benchmark.core.runs import ISOLATED_CORE_CACHE, prepare
 from acessilia_benchmark.core.scoring import compute_overall
 from acessilia_benchmark.io import digest, read, seal, write
 from acessilia_benchmark.processes import run_logged
@@ -261,7 +261,7 @@ def test_runtime_formula_review_before_evaluation(
                 "metadata_sha256": digest(metadata),
             }
         )
-    write(destination / "system.json", {})
+    write(destination / "system.json", {"engine": "pipeline", "cache": ISOLATED_CORE_CACHE})
     write(
         destination / "inference.json",
         {

@@ -596,3 +596,34 @@ def test_migration_preserves_sealed_predictions(workspace, dataset_factory, monk
         assert (
             validate_predictions(dst, plan) == read(original / "prediction-manifest.json")["files"]
         )
+
+
+@pytest.mark.parametrize(
+    "engine,cache,warn",
+    [
+        ("pipeline", "isolated Core storage", True),
+        ("pipeline", None, True),
+        (None, None, True),
+        ("pipeline", ISOLATED_CORE_CACHE, False),
+        ("structure", None, False),
+    ],
+)
+def test_runtime_cache_warning(workspace, partial, engine, cache, warn):
+    import shutil
+
+    destination, plan, _ = partial
+    other = workspace.run_dir("other")
+    shutil.copytree(destination, other)
+    write(other / "system.json", {"engine": engine, "cache": cache})
+    evidence = read(other / "inference.json")
+    evidence["system_sha256"] = digest(other / "system.json")
+    write(other / "inference.json", evidence)
+    seal(other / "inference.json")
+    inference.summarize_runtime(other, plan)
+    html = workspace.root / "result.html"
+    result = comparison.compare(workspace, "recover", "other", "runtime", html_output=html)
+    assert result["verdict"] == "runtime_only"
+    assert set(result["cache_warnings"]) == ({"candidate"} if warn else set())
+    assert ("Cache do Core legado" in html.read_text()) is warn
+    if warn:
+        assert result["processing_review"] is True

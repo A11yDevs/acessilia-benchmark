@@ -427,6 +427,11 @@ def render_comparison_html(result):
     runtime = result.get("runtime_deltas", {})
     runtime_section = (
         "<h2>Variações de execução</h2>"
+        + "".join(
+            f"<p><strong>{label}</strong> {_text(result['cache_warnings'][side])}</p>"
+            for side, label in (("base", "Base"), ("candidate", "Candidata"))
+            if side in result.get("cache_warnings", {})
+        )
         + _pre(runtime)
         + "<p>Tempo e falhas são relatados separadamente das métricas de qualidade.</p>"
         if result.get("profile") == "runtime"

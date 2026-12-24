@@ -420,7 +420,10 @@ Para comparação visual offline, use `compare --html-output caminho.html`; o HT
 é autocontido e inclui deltas agregados, por grupo, por caso e por documento com
 ID explícito, além dos denominadores e da proveniência. A tabela semântica
 repete os valores do gráfico e os estados usam texto, sem depender apenas de
-cor. `runtime` permanece separado da qualidade.
+cor. `runtime` permanece separado da qualidade. Se a pipeline não comprovar
+isolamento do cache do Core, a comparação mantém os tempos para diagnóstico,
+marca `processing_review` e identifica a rodada afetada em `cache_warnings`
+e no HTML. Repita a inferência antes de tirar conclusões sobre desempenho.
 
 O CI cobre `prepare`, `import-predictions`, `evaluate` e `compare` com dados,
 referências e previsões versionados e um avaliador determinístico de teste. Essa
