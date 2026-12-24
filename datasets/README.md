@@ -53,6 +53,10 @@ na avaliação, não enviadas ao Core. Scores locais por janela não equivalem a
 resultado oficial por página. As anotações são CC0-1.0; os documentos mantêm os
 direitos dos titulares. Consulte o [cartão oficial](https://huggingface.co/datasets/2077AIDataFoundation/DrDocBench).
 
+O [DrDocBench-48](../evaluation/README.md#seleção-fixa-drdocbench-48) é uma
+seleção fixa deste snapshot com 48 janelas, 96 páginas únicas e cobertura dos
+38 assuntos do dev. Use o manifesto em `--selection-file`.
+
 ## Dr.DocBench test
 
 Usa a mesma fonte e revisão do dev. O snapshot contém 509 páginas em 34 documentos;

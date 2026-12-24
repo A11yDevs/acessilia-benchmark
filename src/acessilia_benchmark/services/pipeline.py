@@ -7,9 +7,8 @@ from uuid import uuid4
 from ..core.catalog import download, load_registry
 from ..core.olmocr import DATASET as OLMOCR_DATASET
 from ..core.runs import prepare, single_page
-from ..core.selection import validate_manifest
+from ..core.selection import parse_selection_manifest, selection_cases, validate_selection_options
 from ..core.workspace import Workspace
-from ..io import digest, read
 from .doctor import resolve_python
 from .evaluation import evaluate
 from .inference import predict
@@ -39,12 +38,8 @@ def run_dataset(
 ) -> Path:
     if engine not in {"pipeline", "structure"} or (provider and engine != "structure"):
         raise ValueError("Provider explícito requer --engine structure.")
-    if selection_file and dataset != "omnidocbench":
-        raise ValueError("--selection-file está disponível apenas para OmniDocBench.")
-    if selection_file and limit:
-        raise ValueError("A seleção fixa define seus próprios 80 casos; não combine com --limit.")
-    if selection_file and seed != 42:
-        raise ValueError("A seleção fixa usa --seed 42; a seed do manifesto não pode ser alterada.")
+    if selection_file:
+        validate_selection_options(dataset, limit, seed, window_size)
     if window_size not in (1, 2):
         raise ValueError("Janela deve ter uma ou duas páginas.")
     if engine == "structure" and not single_page(dataset) and window_size != 1:
@@ -73,17 +68,8 @@ def run_dataset(
         download(dataset, spec, data_dir)
     if selection_file:
         selection_path = selection_file.expanduser().resolve()
-        selection_manifest = read(selection_path)
-        annotations = data_dir / dataset / spec["revision"] / "OmniDocBench.json"
-        if not annotations.is_file():
-            raise ValueError(f"Anotações do OmniDocBench ausentes: {annotations}")
-        validate_manifest(
-            selection_manifest,
-            dataset,
-            spec["revision"],
-            digest(annotations),
-            original_records=read(annotations),
-        )
+        selection_manifest = parse_selection_manifest(selection_path.read_bytes())
+        selection_cases(selection_manifest, dataset, manifest.parent, spec)
     if not skip_setup and profile != "runtime":
         setup(workspace, dataset)
         if profile == "full" and dataset != OLMOCR_DATASET:

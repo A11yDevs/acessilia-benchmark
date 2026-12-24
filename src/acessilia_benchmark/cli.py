@@ -41,7 +41,7 @@ def main():
     sub.add_argument(
         "--selection-file",
         type=Path,
-        help="Manifesto fixo OmniDocBench-80, agrupado por desafio e dificuldade.",
+        help="Manifesto fixo OmniDocBench-80 ou DrDocBench-48.",
     )
     sub.add_argument("--profile", choices=["auto", "basic", "full", "runtime"], default="auto")
     sub.add_argument("--timeout", type=float, default=1800, help="Segundos por caso.")
@@ -73,7 +73,7 @@ def main():
             sub.add_argument(
                 "--selection-file",
                 type=Path,
-                help="Manifesto fixo OmniDocBench-80, agrupado por desafio e dificuldade.",
+                help="Manifesto fixo OmniDocBench-80 ou DrDocBench-48.",
             )
     sub = commands.add_parser("predict")
     sub.add_argument("--run", required=True)

@@ -8,7 +8,7 @@ from pathlib import Path
 from statistics import mean
 from urllib.parse import quote
 
-from .core import olmocr
+from .core import dr_selection, olmocr
 from .core.runs import run_reference_hashes
 from .core.scoring import dr_formula_scored_as_text, overall_details, unit_score
 from .io import digest, local_path, read, write
@@ -477,6 +477,12 @@ def summarize(destination, plan, artifacts, metrics, profile, evaluation_binding
     selection_groups = _selection_group_summary(
         plan, case_metrics, case_coverage, component_coverage
     )
+    if plan.get("selection") and plan["dataset"] == dr_selection.DATASET:
+        summary["selection_design"] = plan["selection"] | {
+            "documents": len({case["document_id"] for case in plan["cases"]}),
+            "subjects": len({case["subject"] for case in plan["cases"]}),
+        }
+        summary["selection_coverage"] = _dr_selection_coverage(plan["cases"], case_coverage)
     if selection_groups is not None:
         summary["selection_groups"] = selection_groups
         summary["selection_design"] = {
@@ -595,6 +601,26 @@ def summarize(destination, plan, artifacts, metrics, profile, evaluation_binding
             json.dumps(selection_groups, indent=2, ensure_ascii=False),
             "```",
         ]
+    if "selection_coverage" in summary:
+        coverage = summary["selection_coverage"]
+        design = summary["selection_design"]
+        lines += [
+            "",
+            "## Cobertura do DrDocBench-48",
+            "",
+            f"**{coverage['scored_cases']}/{coverage['planned_cases']} janelas pontuadas**. "
+            f"{plan['unique_pages']} páginas únicas, {design['documents']} documentos e {design['subjects']} assuntos.",
+            "",
+            "Os grupos de continuidade usam a classificação da curadoria do manifesto. "
+            "A cobertura conta janelas pontuadas pelas métricas do avaliador.",
+            "",
+            "| Critério | Grupo | Total | Pontuadas | Aplicáveis sem score | Sem métricas aplicáveis | Referência desconhecida |",
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        lines.extend("| " + " | ".join(map(str, row)) + " |" for row in coverage["groups"])
+        if coverage["not_applicable_case_ids"]:
+            lines += ["", "Janelas sem métricas aplicáveis:", ""]
+            lines.extend(f"- `{case_id}`" for case_id in coverage["not_applicable_case_ids"])
     lines[5:5] = [
         "",
         "## Diagnóstico do processamento",
@@ -716,7 +742,7 @@ def summarize(destination, plan, artifacts, metrics, profile, evaluation_binding
 
 def _selection_group_summary(plan, case_metrics, case_coverage, component_coverage):
     selection = plan.get("selection")
-    if selection is None:
+    if selection is None or plan.get("dataset") == dr_selection.DATASET:
         return None
 
     case_groups = defaultdict(list)
@@ -776,6 +802,71 @@ def _selection_group_summary(plan, case_metrics, case_coverage, component_covera
                 }
         output[category] = group
     return output
+
+
+def _dr_selection_coverage(cases, case_coverage):
+    states = {}
+    for case in cases:
+        case_id = case["id"]
+        details = case_coverage[case_id]
+        if details["applicable"] is None:
+            state = "unknown_reference"
+        elif not any(details["applicable"].values()):
+            state = "not_applicable"
+        elif any("scored" in metrics.values() for metrics in details["metrics"].values()):
+            state = "scored"
+        else:
+            state = "applicable_unscored"
+        states[case_id] = state
+
+    groups = []
+    dimensions = (
+        (
+            "Fase",
+            "phase",
+            {"subject_coverage": "Cobertura por assunto", "reinforcement": "Reforço"},
+        ),
+        ("Dificuldade", "difficulty_band", {"easy": "Fácil", "medium": "Média", "hard": "Difícil"}),
+        (
+            "Continuidade",
+            "continuity_status",
+            {
+                "confirmed": "Confirmada",
+                "related": "Elementos relacionados",
+                "reviewed_no_continuation": "Contraste",
+                "unverified": "Inconclusiva",
+            },
+        ),
+    )
+    for title, key, labels in dimensions:
+        counters = defaultdict(Counter)
+        for case in cases:
+            counters[case["selection_group"][key]][states[case["id"]]] += 1
+        for value, label in labels.items():
+            count = counters[value]
+            groups.append(
+                (
+                    title,
+                    label,
+                    sum(count.values()),
+                    count["scored"],
+                    count["applicable_unscored"],
+                    count["not_applicable"],
+                    count["unknown_reference"],
+                )
+            )
+    totals = Counter(states.values())
+    return {
+        "planned_cases": len(cases),
+        "scored_cases": totals["scored"],
+        "applicable_unscored_cases": totals["applicable_unscored"],
+        "not_applicable_cases": totals["not_applicable"],
+        "unknown_reference_cases": totals["unknown_reference"],
+        "not_applicable_case_ids": [
+            case for case, state in states.items() if state == "not_applicable"
+        ],
+        "groups": groups,
+    }
 
 
 def normalize_numbers(value):
