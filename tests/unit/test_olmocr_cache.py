@@ -20,7 +20,8 @@ def test_pinned_package_excludes_local_python_files(workspace, tmp_path, monkeyp
     repo = tmp_path / "checkout"
     package = repo / "olmocr"
     package.mkdir(parents=True)
-    (package / "__init__.py").write_text("version = 'pinned'")
+    (package / "__init__.py").write_bytes(b"version = 'pinned'\n")
+    (package / "required.py").write_bytes(b"required = True\n")
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     subprocess.run(["git", "add", "olmocr"], cwd=repo, check=True)
     subprocess.run(
@@ -43,8 +44,13 @@ def test_pinned_package_excludes_local_python_files(workspace, tmp_path, monkeyp
     monkeypatch.setenv("PYTHONPATH", str(repo))
     env = olmocr_environment(workspace)
     assert "PYTHONPATH" not in env
+    (repo / ".git/info/attributes").write_text(
+        "olmocr/__init__.py text eol=crlf\nolmocr/required.py export-ignore\n"
+    )
     target = tmp_path / "export"
     export_olmocr(repo, commit, target)
+    assert (target / "olmocr/__init__.py").read_bytes() == b"version = 'pinned'\n"
+    assert (target / "olmocr/required.py").read_bytes() == b"required = True\n"
     env["PYTHONPATH"] = str(target)
     subprocess.run(
         [

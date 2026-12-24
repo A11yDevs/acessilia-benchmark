@@ -1,18 +1,18 @@
 """Pinned evaluator checkout and Python runtime management."""
 
+import hashlib
 import io
 import json
 import os
 import re
 import shutil
 import subprocess
-import tarfile
 
 from ..core.catalog import load_registry
 from ..core.olmocr import DATASET as OLMOCR_DATASET
 from ..core.olmocr import REQUIREMENTS as OLMOCR_REQUIREMENTS
 from ..core.workspace import Workspace
-from ..io import digest, read
+from ..io import digest, local_path, read
 from ..processes import git
 from .render_tools import environment as render_environment
 from .render_tools import required_artifacts
@@ -44,25 +44,41 @@ def olmocr_python(workspace):
 
 
 def export_olmocr(repo, commit, target):
-    """Only the pinned package may enter the evaluator's import path."""
-    data = subprocess.check_output(
-        [
-            "git",
-            "--no-replace-objects",
-            "-C",
-            str(repo),
-            "archive",
-            "--format=tar",
-            commit,
-            "--",
-            "olmocr",
-        ]
+    """Read raw Git blobs without checkout filters or archive attributes."""
+    git_command = ["git", "--no-replace-objects", "-C", str(repo)]
+    tree = subprocess.check_output([*git_command, "ls-tree", "-rz", commit, "--", "olmocr"])
+    blobs = []
+    for entry in tree.split(b"\0"):
+        if not entry:
+            continue
+        metadata, name = entry.split(b"\t", 1)
+        mode, kind, oid = metadata.split()
+        if mode not in (b"100644", b"100755") or kind != b"blob" or not name.startswith(b"olmocr/"):
+            raise ValueError(f"Entrada inesperada no avaliador Ai2: {name!r}")
+        blobs.append((oid, local_path(target, name.decode())))
+    if not blobs:
+        raise ValueError("Pacote olmocr ausente na revisão fixada.")
+    data = io.BytesIO(
+        subprocess.check_output(
+            [*git_command, "cat-file", "--batch"], input=b"".join(oid + b"\n" for oid, _ in blobs)
+        )
     )
-    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
-        for member in archive:
-            if not (member.isfile() or member.isdir()):
-                raise ValueError(f"Entrada inesperada no avaliador Ai2: {member.name}")
-            archive.extract(member, target, filter="data")
+    for oid, path in blobs:
+        actual, kind, size = data.readline().split()
+        content = data.read(int(size))
+        # The pinned repository uses Git's SHA-1 object format.
+        object_id = hashlib.sha1(b"blob " + size + b"\0" + content, usedforsecurity=False)
+        if (
+            actual != oid
+            or kind != b"blob"
+            or len(content) != int(size)
+            or data.read(1) != b"\n"
+            or object_id.hexdigest().encode() != oid
+        ):
+            raise ValueError(f"Blob divergente na exportação Ai2: {path.name}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as stream:
+            stream.write(content)
 
 
 def olmocr_environment(workspace):

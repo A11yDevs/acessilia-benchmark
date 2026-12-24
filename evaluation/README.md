@@ -230,6 +230,7 @@ o setup para calcular métricas de qualidade.
 O `setup` instala as dependências fixadas do avaliador e o Chromium do Playwright
 em `vendor/`. A máquina também precisa das bibliotecas de sistema do Chromium.
 `basic` e `full` executam o mesmo protocolo oficial da Ai2, com KaTeX para fórmulas.
+O avaliador é extraído dos blobs da revisão fixada sem filtros locais do Git.
 `smoke` usa Markdown sintético para verificar a infraestrutura.
 
 O `evaluate` registra o score oficial da Ai2, que é a média das taxas de aprovação
