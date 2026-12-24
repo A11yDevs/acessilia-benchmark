@@ -1,6 +1,5 @@
 """Create immutable evaluation plans and validate artifacts."""
 
-import json
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
@@ -12,6 +11,7 @@ from .sampling import ordered_cases
 from .selection import (
     SELECTION_FILENAME,
     manifest_identity,
+    parse_selection_manifest,
     selection_cases,
     validate_run_selection,
     validate_selection_options,
@@ -45,7 +45,7 @@ def prepare(
     cases = [] if dr_fixed else list(ordered_cases(workspace, dataset, data_dir, seed, window_size))
     if selection_file:
         selection_bytes = Path(selection_file).expanduser().read_bytes()
-        selection_manifest = json.loads(selection_bytes.decode("utf-8"))
+        selection_manifest = parse_selection_manifest(selection_bytes)
         cases = selection_cases(selection_manifest, dataset, snapshot, spec, cases)
     if fixture:
 

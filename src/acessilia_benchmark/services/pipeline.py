@@ -6,9 +6,8 @@ from uuid import uuid4
 
 from ..core.catalog import download, load_registry
 from ..core.runs import prepare
-from ..core.selection import selection_cases, validate_selection_options
+from ..core.selection import parse_selection_manifest, selection_cases, validate_selection_options
 from ..core.workspace import Workspace
-from ..io import read
 from .doctor import resolve_python
 from .evaluation import evaluate
 from .inference import predict
@@ -68,7 +67,7 @@ def run_dataset(
         download(dataset, spec, data_dir)
     if selection_file:
         selection_path = selection_file.expanduser().resolve()
-        selection_manifest = read(selection_path)
+        selection_manifest = parse_selection_manifest(selection_path.read_bytes())
         selection_cases(selection_manifest, dataset, manifest.parent, spec)
     if not skip_setup:
         setup(workspace)

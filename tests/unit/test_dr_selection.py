@@ -290,3 +290,16 @@ def test_prepare_rejects_unreadable_selection_before_writing(
             workspace, dr_selection.DATASET, "invalid", workspace.data, 0, 42, selection_file=path
         )
     assert not workspace.run_dir("invalid").exists()
+
+
+@pytest.mark.parametrize("key", ["case_ids", "score"])
+def test_prepare_rejects_duplicate_selection_keys_before_writing(workspace, dr_selection_file, key):
+    path, _ = dr_selection_file
+    original = path.read_text(encoding="utf-8")
+    # Keep the canonical value last so a permissive parser would accept the manifest.
+    path.write_text(original.replace(f'"{key}":', f'"{key}": null, "{key}":', 1), encoding="utf-8")
+    with pytest.raises(ValueError, match=f"Chave JSON duplicada.*{key}"):
+        prepare(
+            workspace, dr_selection.DATASET, "invalid", workspace.data, 0, 42, selection_file=path
+        )
+    assert not workspace.run_dir("invalid").exists()

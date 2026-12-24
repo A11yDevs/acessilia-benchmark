@@ -1,6 +1,7 @@
 """Validation and application of the fixed, difficulty-balanced OmniDocBench sample."""
 
 import hashlib
+import json
 import math
 from collections import Counter
 from pathlib import Path
@@ -15,6 +16,18 @@ DIFFICULTY_QUOTAS = {"facil": 4, "medio": 6, "dificil": 6}
 CATEGORY_SIZE = sum(DIFFICULTY_QUOTAS.values())
 DIMENSIONS = ("source", "language", "layout", "source_language")
 SELECTION_FILENAME = "selection.json"
+
+
+def parse_selection_manifest(data: bytes):
+    def unique_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"Chave JSON duplicada no manifesto de seleção: {key!r}")
+            result[key] = value
+        return result
+
+    return json.loads(data.decode("utf-8"), object_pairs_hook=unique_keys)
 
 
 def validate_selection_options(dataset, limit, seed, window_size, *, fixture=False):
@@ -429,9 +442,9 @@ def validate_run_selection(destination, plan, spec):
     path = destination / SELECTION_FILENAME
     if not path.is_file() or digest(path) != selection.get("manifest_sha256"):
         raise ValueError("Manifesto de seleção ausente ou alterado.")
+    manifest = parse_selection_manifest(path.read_bytes())
     snapshot = Path(plan["snapshot"])
     if plan["dataset"] == dr_selection.DATASET:
-        manifest = read(path)
         cases = dr_selection.validate_manifest(manifest, snapshot, spec)
         if plan["cases"] != cases:
             raise ValueError("Casos ou ordem da rodada divergem do manifesto DrDocBench-48.")
@@ -455,7 +468,6 @@ def validate_run_selection(destination, plan, spec):
     annotations = snapshot / "OmniDocBench.json"
     if not annotations.is_file() or digest(annotations) != selection.get("annotation_sha256"):
         raise ValueError("Anotações do manifesto de seleção ausentes ou alteradas.")
-    manifest = read(path)
     original_records = read(annotations)
     rows_by_id = validate_manifest(
         manifest,
