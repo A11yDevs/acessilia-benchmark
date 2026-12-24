@@ -1,6 +1,7 @@
 """Create immutable evaluation plans and validate artifacts."""
 
 import shutil
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -290,7 +291,7 @@ def require_isolated_core_cache(destination):
     verify_seal(path)
     manifest = read(path)
     if manifest["origin"]["kind"] != "acessilia":
-        return
+        return manifest
     system_path = destination / "system.json"
     if not system_path.is_file() or manifest.get("evidence", {}).get("system.json") != digest(
         system_path
@@ -298,12 +299,13 @@ def require_isolated_core_cache(destination):
         raise ValueError("Sistema da inferência ausente ou alterado. Execute uma nova inferência.")
     system = read(system_path)
     if system.get("engine") == "structure":
-        return
+        return manifest
     if system.get("engine") != "pipeline" or system.get("cache") != ISOLATED_CORE_CACHE:
         raise ValueError(
             f"Rodada {destination.name} sem garantia de isolamento do cache do Core. "
             "Execute uma nova inferência e avaliação em outra rodada."
         )
+    return manifest
 
 
 def import_predictions(workspace, name, source, label):
@@ -313,9 +315,10 @@ def import_predictions(workspace, name, source, label):
     original = source.resolve()
     run = original.parent
     manifest = run / "prediction-manifest.json"
+    source_manifest = None
     if original.name == "predictions":
         if manifest.is_file():
-            require_isolated_core_cache(run)
+            source_manifest = require_isolated_core_cache(run)
         elif any(
             (run / marker).exists()
             for marker in (
@@ -330,12 +333,19 @@ def import_predictions(workspace, name, source, label):
                 "Rodada sem prediction-manifest.json. Restaure o manifesto original "
                 "ou execute uma nova inferência."
             )
-    prediction_hashes(source, plan)
+    hashes = prediction_hashes(source, plan)
+    if source_manifest is not None and hashes != source_manifest["files"]:
+        raise ValueError("Previsões divergentes do manifesto original. Verifique a origem.")
     output = destination / "predictions"
     if output.exists():
         raise ValueError("Previsões já existem; prepare outra rodada.")
-    for case in plan["cases"]:
-        target = local_path(output, case["prediction"])
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(local_path(source, case["prediction"]), target)
+    with tempfile.TemporaryDirectory(dir=destination) as temporary:
+        stage = Path(temporary) / "predictions"
+        for name, expected in hashes.items():
+            target = local_path(stage, name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(local_path(source, name), target)
+            if digest(target) != expected:
+                raise ValueError("Previsão alterada durante a importação.")
+        stage.rename(output)
     freeze_predictions(destination, plan, {"kind": "imported", "label": label})

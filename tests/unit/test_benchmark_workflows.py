@@ -566,3 +566,33 @@ def test_import_requires_manifest_only_for_recognizable_runs(workspace, dataset_
     else:
         import_predictions(workspace, "replay", src, "external")
         validate_predictions(dst, plan)
+
+
+@pytest.mark.parametrize("change", ["before", "during", None])
+def test_migration_preserves_sealed_predictions(workspace, dataset_factory, monkeypatch, change):
+    import shutil
+
+    dataset_factory()
+    original, plan = imported(workspace, "old")
+    dst, _ = prepare(workspace, "omnidocbench", "new", workspace.data, 0, 42)
+    src = original / "predictions"
+    if change == "before":
+        (src / plan["cases"][0]["prediction"]).write_text("changed")
+    if change == "during":
+        copy = shutil.copyfile
+
+        def changed_copy(source, target):
+            copy(source, target)
+            target.write_text("changed")
+
+        monkeypatch.setattr(shutil, "copyfile", changed_copy)
+    if change:
+        with pytest.raises(ValueError, match="manifesto original|durante a importação"):
+            import_predictions(workspace, "new", src, "migration")
+        assert not (dst / "predictions").exists()
+        assert not (dst / "prediction-manifest.json").exists()
+    else:
+        import_predictions(workspace, "new", src, "migration")
+        assert (
+            validate_predictions(dst, plan) == read(original / "prediction-manifest.json")["files"]
+        )

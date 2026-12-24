@@ -274,8 +274,10 @@ uv run acessilia-benchmark import-predictions --run base-reavaliada \
     --source runs/base-antiga/predictions --label "Reavaliação de base-antiga"
 ```
 
-Confira se o campo `files` dos dois arquivos `prediction-manifest.json`
-contém os mesmos caminhos e hashes. Só prossiga se coincidirem.
+Ao reconhecer uma rodada em `predictions/`, o importador exige o manifesto
+original selado e confere os caminhos e hashes antes de concluir a cópia.
+Preserve também os arquivos de evidência. Markdown externo avulso continua
+aceito, mas não comprova a política de cache da inferência.
 
 ```bash
 uv run acessilia-benchmark evaluate --run base-reavaliada --profile full
