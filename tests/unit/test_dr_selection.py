@@ -12,19 +12,16 @@ from acessilia_benchmark.reporting import summarize
 from acessilia_benchmark.services import pipeline
 
 
-def test_packaged_v3_manifest_changes_only_the_three_visual_windows():
+def test_packaged_manifest_preserves_fixed_windows_and_order():
     root = Path(__file__).resolve().parents[2]
     manifest = read(root / "selections/drdocbench-48.json")
     replacements = manifest["criteria"]["replaced_windows"]
     originals = {new: old for old, new in replacements.items()}
     ids = manifest["case_ids"]
-    assert manifest["selection_policy"] == dr_selection.POLICY
+    assert manifest["selection_policy"] == dr_selection.POLICY == "drdocbench-48"
     assert len(ids) == len(set(ids)) == 48
     assert [index for index, case_id in enumerate(ids, 1) if case_id in originals] == [21, 38, 40]
-    previous_order = "\n".join(originals.get(case_id, case_id) for case_id in ids)
-    assert hashlib.sha256(previous_order.encode()).hexdigest() == (
-        "cb8c96fa77a787e643f76492613e1abfa0f400793a450e78c7e72cd4dfa585f2"
-    )
+    assert hashlib.sha256("\n".join(ids).encode()).hexdigest() == dr_selection.SELECTION_SHA256
     assert all(
         old.split("_page_")[0] == new.split("_page_")[0] for old, new in replacements.items()
     )
@@ -186,3 +183,44 @@ def test_run_cli_preserves_order_and_reports_applicability(
     assert coverage["applicable_unscored_cases"] == 37
     for filename in ("report.md", "report.html"):
         assert "1/48 janelas pontuadas" in (artifacts / filename).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("change", ["order", "difficulty", "status", "type", "phase"])
+def test_prepare_rejects_modified_fixed_policy(workspace, dr_selection_file, change):
+    path, manifest = dr_selection_file
+    rows = manifest["windows"]
+    error = "hash dos IDs"
+    if change == "order":
+        rows[0], rows[1] = rows[1], rows[0]
+        ids = [row["id"] for row in rows]
+        manifest["case_ids"] = ids
+        manifest["selection_sha256"] = hashlib.sha256("\n".join(ids).encode()).hexdigest()
+    else:
+        error = "Classificação"
+        if change == "phase":
+            rows[0]["selection_phase"] = "reinforcement"
+        elif change == "difficulty":
+            rows[0]["difficulty"]["band"] = "hard"
+        else:
+            rows[0]["continuity"][change] = "related" if change == "status" else "table"
+    write(path, manifest)
+    with pytest.raises(ValueError, match=error):
+        prepare(
+            workspace, dr_selection.DATASET, "invalid", workspace.data, 0, 42, selection_file=path
+        )
+
+
+@pytest.mark.parametrize(
+    "policy", ["drdocbench-48-coverage-v2", "drdocbench-48-coverage-v3", "unknown", None]
+)
+def test_prepare_rejects_versioned_or_missing_policy(workspace, dr_selection_file, policy):
+    path, manifest = dr_selection_file
+    if policy is None:
+        del manifest["selection_policy"]
+    else:
+        manifest["selection_policy"] = policy
+    write(path, manifest)
+    with pytest.raises(ValueError, match="selection_policy"):
+        prepare(
+            workspace, dr_selection.DATASET, "invalid", workspace.data, 0, 42, selection_file=path
+        )

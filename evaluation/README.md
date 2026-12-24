@@ -82,10 +82,14 @@ janelas consecutivas de duas páginas. São 96 páginas únicas de 47 documentos
 com os 38 assuntos do Dr.DocBench dev. A ordem segue o manifesto durante a
 preparação e a inferência.
 
-A revisão `coverage-v3` troca, nas posições 21, 38 e 40, as janelas de `PETS`,
-`HOUSE&HOME` e `JUVENILENONFICTION` por janelas com texto pontuável nas duas
-páginas. As demais janelas mantêm suas posições. O manifesto anterior continua
-válido para consultar rodadas já preparadas.
+O único valor aceito para `selection_policy` é `drdocbench-48`. A validação
+confere a ordem dos IDs e a classificação de cada janela (fase, dificuldade,
+estado e tipo de continuidade). Rodadas com identificadores anteriores não
+passam pela revalidação. Para reproduzi-las com a seleção atual, prepare uma
+nova rodada com o manifesto distribuído.
+
+Nas posições 21, 38 e 40, as janelas de `PETS`, `HOUSE&HOME` e
+`JUVENILENONFICTION` têm texto pontuável nas duas páginas.
 
 ```bash
 uv run --extra datasets acessilia-benchmark run drdocbench-dev \

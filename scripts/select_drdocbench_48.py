@@ -16,7 +16,7 @@ REVISION = "7a2bc3882dff68e883fb55d10d4df22865ce2b07"
 SEED = 42
 WINDOW_COUNT = 48
 SUBJECT_LIMIT = 38
-POLICY = "drdocbench-48-coverage-v3"
+POLICY = "drdocbench-48"
 MANIFEST = ROOT / "selections" / "drdocbench-48.json"
 
 PAGE_PATH = re.compile(r"dev/([^/\\]+)/([^/\\]+)/images/page_(\d+)\.jpg")

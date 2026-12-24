@@ -10,8 +10,9 @@ from ..io import digest, local_path, read
 from .catalog import MANIFEST
 
 DATASET = "drdocbench-dev"
-POLICY = "drdocbench-48-coverage-v3"
-SUPPORTED_POLICIES = {"drdocbench-48-coverage-v2", POLICY}
+POLICY = "drdocbench-48"
+SELECTION_SHA256 = "c216dcfe74e30c97d792129ddbe216710c9d57c14270890d6cb9b78ab76bf90b"
+CLASSIFICATION_SHA256 = "8f897602f58d16c657dd1c0a669a69bcee1bfc50a2f517736eb311391823bd0b"
 WINDOW_COUNT = 48
 WINDOW_SIZE = 2
 PHASE_COUNTS = {"subject_coverage": 38, "reinforcement": 10}
@@ -129,6 +130,7 @@ def validate_manifest(manifest, snapshot, spec):
         expected = {
             "schema_version": 1,
             "selection_status": "final",
+            "selection_policy": POLICY,
             "dataset": DATASET,
             "dataset_revision": spec["revision"],
             "dataset_source": spec["source"],
@@ -140,8 +142,6 @@ def validate_manifest(manifest, snapshot, spec):
         for field, value in expected.items():
             if manifest.get(field) != value:
                 raise ValueError(f"Manifesto DrDocBench-48 incompatível: {field}.")
-        if manifest.get("selection_policy") not in SUPPORTED_POLICIES:
-            raise ValueError("Manifesto DrDocBench-48 incompatível: selection_policy.")
         inventory, checksum = read_inventory(snapshot, spec)
         if manifest["snapshot_inventory_sha256"] != checksum:
             raise ValueError("O hash do inventário do DrDocBench-48 diverge do snapshot.")
@@ -149,8 +149,21 @@ def validate_manifest(manifest, snapshot, spec):
         ids = [row["id"] for row in rows]
         if len(set(ids)) != WINDOW_COUNT or len(ids) != WINDOW_COUNT or manifest["case_ids"] != ids:
             raise ValueError("IDs ou ordem das janelas divergem no manifesto DrDocBench-48.")
-        if hashlib.sha256("\n".join(ids).encode()).hexdigest() != manifest["selection_sha256"]:
+        actual_ids = hashlib.sha256("\n".join(ids).encode()).hexdigest()
+        if actual_ids != SELECTION_SHA256 or manifest["selection_sha256"] != SELECTION_SHA256:
             raise ValueError("O hash dos IDs ordenados do DrDocBench-48 diverge.")
+        labels = [
+            [
+                row["selection_phase"],
+                row["difficulty"]["band"],
+                row["continuity"]["status"],
+                row["continuity"]["type"],
+            ]
+            for row in rows
+        ]
+        encoded = json.dumps(labels, separators=(",", ":")).encode()
+        if hashlib.sha256(encoded).hexdigest() != CLASSIFICATION_SHA256:
+            raise ValueError("Classificação divergente da política DrDocBench-48.")
         cases = [_case(snapshot, inventory, row) for row in rows]
         pages = [page for row in rows for page in row["pages"]]
         if len({page["id"] for page in pages}) != len(pages) or len(

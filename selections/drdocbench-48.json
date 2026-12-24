@@ -436,7 +436,7 @@
   },
   "schema_version": 1,
   "seed": 42,
-  "selection_policy": "drdocbench-48-coverage-v3",
+  "selection_policy": "drdocbench-48",
   "selection_sha256": "c216dcfe74e30c97d792129ddbe216710c9d57c14270890d6cb9b78ab76bf90b",
   "selection_status": "final",
   "snapshot_inventory_sha256": "d2d5e67f0f976a1d1f6149dff57f19bece69668c283ce202bb1e9bf6bff42df7",
