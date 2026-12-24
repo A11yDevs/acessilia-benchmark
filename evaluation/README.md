@@ -83,10 +83,15 @@ com os 38 assuntos do Dr.DocBench dev. A ordem segue o manifesto durante a
 preparação e a inferência.
 
 O único valor aceito para `selection_policy` é `drdocbench-48`. A validação
-confere a ordem dos IDs e a classificação de cada janela (fase, dificuldade,
-estado e tipo de continuidade). Rodadas com identificadores anteriores não
-passam pela revalidação. Para reproduzi-las com a seleção atual, prepare uma
-nova rodada com o manifesto distribuído.
+confere o hash do inventário canônico, a ordem dos IDs e a curadoria de cada
+janela. Isso inclui a fase, a faixa e a pontuação de dificuldade e todos os
+dados de continuidade, inclusive a evidência textual. O gerador e a preparação
+também validam o conteúdo completo do manifesto, incluindo critérios, atributos
+e totais da amostra. A comparação
+entre rodadas exige o mesmo arquivo, byte a byte.
+
+Rodadas com identificadores anteriores não passam pela revalidação. Para usar
+a seleção atual, prepare uma nova rodada com o manifesto distribuído.
 
 Nas posições 21, 38 e 40, as janelas de `PETS`, `HOUSE&HOME` e
 `JUVENILENONFICTION` têm texto pontuável nas duas páginas.

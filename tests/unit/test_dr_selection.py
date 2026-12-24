@@ -16,6 +16,7 @@ def test_packaged_manifest_preserves_fixed_windows_and_order():
     root = Path(__file__).resolve().parents[2]
     manifest = read(root / "selections/drdocbench-48.json")
     assert manifest["snapshot_inventory_sha256"] == dr_selection.INVENTORY_SHA256
+    assert dr_selection.manifest_digest(manifest) == dr_selection.MANIFEST_SHA256
     replacements = manifest["criteria"]["replaced_windows"]
     originals = {new: old for old, new in replacements.items()}
     ids = manifest["case_ids"]
@@ -80,6 +81,7 @@ def dr_selection_file(workspace, monkeypatch):
     )
     manifest["snapshot_inventory_sha256"] = dr_selection.read_inventory(snapshot, spec)[1]
     monkeypatch.setattr(dr_selection, "INVENTORY_SHA256", manifest["snapshot_inventory_sha256"])
+    monkeypatch.setattr(dr_selection, "MANIFEST_SHA256", dr_selection.manifest_digest(manifest))
     path = workspace.root / "dr-selection.json"
     write(path, manifest)
     return path, manifest
@@ -186,7 +188,9 @@ def test_run_cli_preserves_order_and_reports_applicability(
         assert "1/48 janelas pontuadas" in (artifacts / filename).read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("change", ["order", "difficulty", "status", "type", "phase"])
+@pytest.mark.parametrize(
+    "change", ["order", "difficulty", "score", "status", "type", "evidence", "phase"]
+)
 def test_prepare_rejects_modified_fixed_policy(workspace, dr_selection_file, change):
     path, manifest = dr_selection_file
     rows = manifest["windows"]
@@ -197,9 +201,13 @@ def test_prepare_rejects_modified_fixed_policy(workspace, dr_selection_file, cha
         manifest["case_ids"] = ids
         manifest["selection_sha256"] = hashlib.sha256("\n".join(ids).encode()).hexdigest()
     else:
-        error = "Classificação"
+        error = "Curadoria"
         if change == "phase":
             rows[0]["selection_phase"] = "reinforcement"
+        elif change == "score":
+            rows[0]["difficulty"]["score"] += 1
+        elif change == "evidence":
+            rows[0]["continuity"]["evidence"] += " (altered)"
         elif change == "difficulty":
             rows[0]["difficulty"]["band"] = "hard"
         else:
@@ -250,3 +258,22 @@ def test_prepare_rejects_rehashed_image_and_inventory(workspace, dr_selection_fi
             workspace, dr_selection.DATASET, "tampered", workspace.data, 0, 42, selection_file=path
         )
     assert not workspace.run_dir("tampered").exists()
+
+
+@pytest.mark.parametrize("field", ["criteria", "population", "sample", "features"])
+def test_prepare_rejects_inconsistent_metadata(workspace, dr_selection_file, field):
+    path, manifest = dr_selection_file
+    if field == "features":
+        manifest["windows"][0]["features"] = [["difficulty", "hard"]]
+    elif field == "criteria":
+        manifest["criteria"]["difficulty"]["easy_max"] = 999
+    elif field == "population":
+        manifest["population"]["documents"] = 1
+    else:
+        manifest["sample"]["count"] = 1
+    write(path, manifest)
+    with pytest.raises(ValueError, match="manifesto canônico"):
+        prepare(
+            workspace, dr_selection.DATASET, "invalid", workspace.data, 0, 42, selection_file=path
+        )
+    assert not workspace.run_dir("invalid").exists()

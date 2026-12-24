@@ -13,7 +13,7 @@ DATASET = "drdocbench-dev"
 POLICY = "drdocbench-48"
 INVENTORY_SHA256 = "d2d5e67f0f976a1d1f6149dff57f19bece69668c283ce202bb1e9bf6bff42df7"
 SELECTION_SHA256 = "c216dcfe74e30c97d792129ddbe216710c9d57c14270890d6cb9b78ab76bf90b"
-CLASSIFICATION_SHA256 = "8f897602f58d16c657dd1c0a669a69bcee1bfc50a2f517736eb311391823bd0b"
+MANIFEST_SHA256 = "f001b674fb88f007e5c6799a6eb0771250f983e14e0210db7ce62529a476028c"
 WINDOW_COUNT = 48
 WINDOW_SIZE = 2
 PHASE_COUNTS = {"subject_coverage": 38, "reinforcement": 10}
@@ -125,6 +125,12 @@ def _case(snapshot, inventory, row):
     return case
 
 
+def manifest_digest(manifest):
+    """Hash parsed JSON independently of whitespace and object key order."""
+    encoded = json.dumps(manifest, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
 def validate_manifest(manifest, snapshot, spec):
     """Return exactly the windows declared by the ordered manifest."""
     try:
@@ -155,19 +161,11 @@ def validate_manifest(manifest, snapshot, spec):
         actual_ids = hashlib.sha256("\n".join(ids).encode()).hexdigest()
         if actual_ids != SELECTION_SHA256 or manifest["selection_sha256"] != SELECTION_SHA256:
             raise ValueError("O hash dos IDs ordenados do DrDocBench-48 diverge.")
-        labels = [
-            [
-                row["selection_phase"],
-                row["difficulty"]["band"],
-                row["continuity"]["status"],
-                row["continuity"]["type"],
-            ]
-            for row in rows
-        ]
-        encoded = json.dumps(labels, separators=(",", ":")).encode()
-        if hashlib.sha256(encoded).hexdigest() != CLASSIFICATION_SHA256:
-            raise ValueError("Classificação divergente da política DrDocBench-48.")
         cases = [_case(snapshot, inventory, row) for row in rows]
+        if manifest_digest(manifest) != MANIFEST_SHA256:
+            raise ValueError(
+                "Curadoria ou metadados divergentes do manifesto canônico DrDocBench-48."
+            )
         pages = [page for row in rows for page in row["pages"]]
         if len({page["id"] for page in pages}) != len(pages) or len(
             {page["files"]["image"]["sha256"] for page in pages}
