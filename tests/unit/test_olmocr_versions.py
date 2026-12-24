@@ -26,3 +26,18 @@ def test_ai2_runtime_requires_all_pins(workspace, monkeypatch, version):
     else:
         with pytest.raises(ValueError, match="lxml==6.0.*setup olmocr-bench"):
             probe()
+
+
+def test_preflight_reports_headless_launch_failure(workspace, monkeypatch):
+    python = runtime.olmocr_python(workspace)
+    python.parent.mkdir(parents=True)
+    python.touch()
+
+    def fail(command, **kwargs):
+        assert "chromium.launch(headless=True" in command[2]
+        assert kwargs["timeout"] and kwargs["check"]
+        raise runtime.subprocess.CalledProcessError(1, command)
+
+    monkeypatch.setattr(runtime.subprocess, "run", fail)
+    with pytest.raises(ValueError, match="Chromium headless.*setup olmocr-bench"):
+        runtime.check_olmocr_installation(workspace, {})

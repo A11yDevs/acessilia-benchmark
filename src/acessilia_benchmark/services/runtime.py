@@ -5,7 +5,6 @@ import os
 import re
 import shutil
 import subprocess
-from pathlib import Path
 
 from ..core.catalog import load_registry
 from ..core.olmocr import DATASET as OLMOCR_DATASET
@@ -54,18 +53,20 @@ def check_olmocr_installation(workspace, env):
     python = olmocr_python(workspace)
     if not python.is_file():
         raise ValueError("Ambiente Ai2 ausente; execute setup olmocr-bench.")
-    browser = subprocess.check_output(
-        [
-            str(python),
-            "-c",
-            "from playwright.sync_api import sync_playwright; "
-            "manager = sync_playwright().start(); print(manager.chromium.executable_path); manager.stop()",
-        ],
-        env=env,
-        text=True,
-    ).strip()
-    if not Path(browser).is_file():
-        raise ValueError("Chromium ausente; execute setup olmocr-bench.")
+    probe = """from playwright.sync_api import sync_playwright
+with sync_playwright() as manager:
+    browser = manager.chromium.launch(headless=True, timeout=15000)
+    browser.close()
+"""
+    try:
+        subprocess.run(
+            [str(python), "-c", probe], env=env, capture_output=True, timeout=25, check=True
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError(
+            "Falha ao iniciar Chromium headless. Verifique o headless shell e as "
+            "bibliotecas do sistema e execute setup olmocr-bench."
+        ) from error
 
 
 def setup(workspace: Workspace, dataset=None):

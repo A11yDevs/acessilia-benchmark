@@ -44,3 +44,15 @@ assert not compare_rendered_equations(render_equation("x"), different)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Error parsing MathML" not in result.stdout
     assert (home / ".cache/olmocr/bench/equations/cache.db").is_file()
+
+
+@pytest.mark.integration
+def test_preflight_rejects_full_chromium_without_headless_shell(tmp_path):
+    workspace = Workspace(Path(__file__).resolve().parents[2])
+    repo, _ = evaluator(workspace, DATASET)
+    env = olmocr_environment(workspace, repo)
+    full = next(Path(env["PLAYWRIGHT_BROWSERS_PATH"]).glob("chromium-*"))
+    (tmp_path / full.name).symlink_to(full, target_is_directory=True)
+    env["PLAYWRIGHT_BROWSERS_PATH"] = str(tmp_path)
+    with pytest.raises(ValueError, match="headless shell"):
+        runtime_versions(workspace, "full", DATASET, env=env)
