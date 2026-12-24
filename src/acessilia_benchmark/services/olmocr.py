@@ -133,7 +133,7 @@ def parse_official_summary(output):
     rate = sum(group["passed"] / group["tests"] for group in by_group.values()) / len(by_group)
     if abs(float(score[1]) - 100 * rate) > 0.05 + 1e-9:
         raise ValueError("Score oficial divergente da média das taxas de aprovação por grupo.")
-    return float(score[1]), by_group
+    return 100 * rate, by_group
 
 
 def summarize(destination, plan, artifacts, tests, profile, binding):

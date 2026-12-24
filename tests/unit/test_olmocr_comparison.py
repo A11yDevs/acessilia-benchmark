@@ -70,3 +70,26 @@ def test_invalid_failed_assertions_are_rejected(ids):
     groups = {"first": {"tests": 1, "passed": 0}, "second": {"tests": 1, "passed": 1}}
     with pytest.raises(ValueError):
         olmocr.case_metrics(tests, [{"id": key, "pdf": "x.pdf"} for key in ids], groups)
+
+
+def test_tolerance_uses_exact_counts_not_displayed_score(workspace, monkeypatch):
+    def summary(passed):
+        rate = passed / 2800
+        log = f"acessilia : Average Score: {100 * rate:.1f}%\n    group.jsonl : {100 * rate:.1f}% ({passed}/2800 tests)"
+        score, groups = olmocr.parse_official_summary(log)
+        return {
+            "overall": score,
+            "by_group": groups,
+            "metrics": {"group.jsonl": {"pass_rate": rate}},
+            "case_metrics": {"pdf": {"olmocr": {"pass_rate": rate}}},
+        }
+
+    base, candidate = summary(2102), summary(2101)
+    assert [f"{r['overall']:.1f}" for r in [base, candidate]] == ["75.1", "75.0"]
+    result = compare_summaries(workspace, monkeypatch, base, candidate, 0.08)
+    assert result["verdict"] == "no_regression"
+    assert result["metrics"]["overall"]["gain_points"] == pytest.approx(-100 / 2800)
+    assert (
+        "overall"
+        in compare_summaries(workspace, monkeypatch, base, candidate, 0.03)["quality_regressions"]
+    )
