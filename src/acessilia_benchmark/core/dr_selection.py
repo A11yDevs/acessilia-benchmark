@@ -11,6 +11,7 @@ from .catalog import MANIFEST
 
 DATASET = "drdocbench-dev"
 POLICY = "drdocbench-48"
+INVENTORY_SHA256 = "d2d5e67f0f976a1d1f6149dff57f19bece69668c283ce202bb1e9bf6bff42df7"
 SELECTION_SHA256 = "c216dcfe74e30c97d792129ddbe216710c9d57c14270890d6cb9b78ab76bf90b"
 CLASSIFICATION_SHA256 = "8f897602f58d16c657dd1c0a669a69bcee1bfc50a2f517736eb311391823bd0b"
 WINDOW_COUNT = 48
@@ -143,6 +144,8 @@ def validate_manifest(manifest, snapshot, spec):
             if manifest.get(field) != value:
                 raise ValueError(f"Manifesto DrDocBench-48 incompatível: {field}.")
         inventory, checksum = read_inventory(snapshot, spec)
+        if checksum != INVENTORY_SHA256:
+            raise ValueError("O inventário diverge da revisão canônica do DrDocBench-48.")
         if manifest["snapshot_inventory_sha256"] != checksum:
             raise ValueError("O hash do inventário do DrDocBench-48 diverge do snapshot.")
         rows = manifest["windows"]

@@ -15,6 +15,7 @@ from acessilia_benchmark.services import pipeline
 def test_packaged_manifest_preserves_fixed_windows_and_order():
     root = Path(__file__).resolve().parents[2]
     manifest = read(root / "selections/drdocbench-48.json")
+    assert manifest["snapshot_inventory_sha256"] == dr_selection.INVENTORY_SHA256
     replacements = manifest["criteria"]["replaced_windows"]
     originals = {new: old for old, new in replacements.items()}
     ids = manifest["case_ids"]
@@ -30,11 +31,10 @@ def test_packaged_manifest_preserves_fixed_windows_and_order():
 
 
 @pytest.fixture
-def dr_selection_file(workspace):
+def dr_selection_file(workspace, monkeypatch):
     root = Path(__file__).resolve().parents[2]
     manifest = read(root / "selections/drdocbench-48.json")
     spec = read(root / "datasets/registry.json")["datasets"][dr_selection.DATASET]
-    spec["revision"] = manifest["dataset_revision"] = "fixture"
     snapshot = workspace.data / dr_selection.DATASET / spec["revision"]
     files = []
     for row in manifest["windows"]:
@@ -79,6 +79,7 @@ def dr_selection_file(workspace):
         },
     )
     manifest["snapshot_inventory_sha256"] = dr_selection.read_inventory(snapshot, spec)[1]
+    monkeypatch.setattr(dr_selection, "INVENTORY_SHA256", manifest["snapshot_inventory_sha256"])
     path = workspace.root / "dr-selection.json"
     write(path, manifest)
     return path, manifest
@@ -224,3 +225,28 @@ def test_prepare_rejects_versioned_or_missing_policy(workspace, dr_selection_fil
         prepare(
             workspace, dr_selection.DATASET, "invalid", workspace.data, 0, 42, selection_file=path
         )
+
+
+def test_prepare_rejects_rehashed_image_and_inventory(workspace, dr_selection_file):
+    path, manifest = dr_selection_file
+    snapshot = workspace.data / dr_selection.DATASET / manifest["dataset_revision"]
+    entry = manifest["windows"][0]["pages"][0]["files"]["image"]
+    image = snapshot / entry["path"]
+    content = bytearray(image.read_bytes())
+    content[-1] ^= 1
+    image.write_bytes(content)
+
+    inventory_path = snapshot / dr_selection.MANIFEST
+    inventory = read(inventory_path)
+    record = next(item for item in inventory["files"] if item["path"] == entry["path"])
+    record["sha256"] = entry["sha256"] = digest(image)
+    write(inventory_path, inventory)
+    spec = read(workspace.root / "datasets/registry.json")["datasets"][dr_selection.DATASET]
+    manifest["snapshot_inventory_sha256"] = dr_selection.read_inventory(snapshot, spec)[1]
+    write(path, manifest)
+
+    with pytest.raises(ValueError, match="inventário diverge da revisão canônica"):
+        prepare(
+            workspace, dr_selection.DATASET, "tampered", workspace.data, 0, 42, selection_file=path
+        )
+    assert not workspace.run_dir("tampered").exists()

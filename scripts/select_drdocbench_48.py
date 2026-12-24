@@ -942,7 +942,7 @@ def main():
 
     # Allow the script to run directly in a fresh checkout, without package installation.
     sys.path.insert(0, str(ROOT / "src"))
-    from acessilia_benchmark.core.dr_selection import read_inventory
+    from acessilia_benchmark.core.dr_selection import read_inventory, validate_manifest
     from acessilia_benchmark.core.sampling import ordered_cases
     from acessilia_benchmark.core.workspace import Workspace
     from acessilia_benchmark.io import digest, local_path, read
@@ -962,6 +962,7 @@ def main():
         )
         rows = selected_rows(selected, snapshot, inventory, digest, local_path)
         manifest = make_manifest(pages, windows, selected, rows, spec, cuts, inventory_sha256)
+        validate_manifest(manifest, snapshot, spec)
         body = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True)
         content = (body + "\n").encode("utf-8")
         output = args.output.expanduser().resolve()
