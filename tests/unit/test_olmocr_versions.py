@@ -63,3 +63,27 @@ def test_wrong_python_blocks_setup_and_preflight_before_install_or_launch(worksp
         runtime.setup(workspace, dataset)
     with pytest.raises(ValueError, match="3.11.16.*3.11.17"):
         runtime.runtime_versions(workspace, "full", dataset, env={})
+
+
+@pytest.mark.parametrize("optimization", ["0", "1", "2"])
+@pytest.mark.parametrize(
+    "result",
+    ["None", "SimpleNamespace(spans=[], error=None)", "SimpleNamespace(spans=[1], error='error')"],
+)
+def test_preflight_detects_render_failure_even_with_optimization(tmp_path, optimization, result):
+    import os
+    import sys
+
+    from acessilia_benchmark.services.olmocr import preflight
+
+    package = tmp_path / "olmocr/bench/katex"
+    package.mkdir(parents=True)
+    for folder in (package, package.parent, package.parent.parent):
+        (folder / "__init__.py").touch()
+    (package / "render.py").write_text(
+        f"from types import SimpleNamespace\ndef render_equation(*args,**kwargs):return {result}\n"
+    )
+    env = os.environ | {"PYTHONPATH": str(tmp_path), "PYTHONOPTIMIZE": optimization}
+    with pytest.raises(ValueError, match="KaTeX"):
+        preflight(sys.executable, tmp_path, env)
+    assert "Falha na fórmula de controle" in (tmp_path / "evaluator-preflight.log").read_text()

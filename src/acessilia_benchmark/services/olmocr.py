@@ -88,8 +88,9 @@ def preflight(python, cwd, env):
             str(python),
             "-c",
             "from olmocr.bench.katex.render import render_equation; "
-            "result = render_equation('x^2+1', use_cache=False); "
-            "assert result and result.spans and not result.error, result",
+            "result = render_equation('x^2+1', use_cache=False)\n"
+            "if not result or not result.spans or result.error:\n"
+            "    raise RuntimeError(f'Falha na fórmula de controle: {result}')",
         ],
         log,
         timeout=60,
