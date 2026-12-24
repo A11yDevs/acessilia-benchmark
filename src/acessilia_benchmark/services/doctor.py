@@ -9,7 +9,7 @@ from pathlib import Path
 from ..core.catalog import load_registry
 from ..core.olmocr import DATASET as OLMOCR_DATASET
 from ..core.workspace import Workspace
-from .runtime import check_olmocr_installation, evaluator, olmocr_environment
+from .runtime import evaluator, olmocr_environment, runtime_versions
 from .toolbox import check_toolbox, read_toolbox_settings
 
 CORE_MODULES = ("agno", "fitz", "PIL", "fastapi", "docstruct", "acessilia_sdk")
@@ -81,7 +81,11 @@ def resolve_python(repo: Path, explicit: Path | None = None) -> tuple[Path, dict
 
 
 def diagnose(
-    workspace: Workspace, repo: Path | None, python: Path | None, toolbox_url: str | None
+    workspace: Workspace,
+    repo: Path | None,
+    python: Path | None,
+    toolbox_url: str | None,
+    dataset: str | None = None,
 ) -> dict:
     result = {
         "workspace": str(workspace.root),
@@ -91,7 +95,10 @@ def diagnose(
         "core": None,
         "toolbox": None,
     }
-    for name, spec in load_registry(workspace).items():
+    registry = load_registry(workspace)
+    selected = registry if dataset is None else {dataset: registry[dataset]}
+    requires_shared = dataset is None
+    for name, spec in selected.items():
         result["datasets"][name] = {
             "present": (
                 workspace.data / name / spec["revision"] / "download-manifest.json"
@@ -101,10 +108,13 @@ def diagnose(
         if spec["evaluator"] is None:
             result["evaluators"][name] = {"ok": True, "required": False}
             continue
+        requires_shared |= name != OLMOCR_DATASET
         try:
             checkout, locked = evaluator(workspace, name)
             if name == OLMOCR_DATASET:
-                check_olmocr_installation(workspace, olmocr_environment(workspace, checkout))
+                runtime_versions(
+                    workspace, "full", name, env=olmocr_environment(workspace, checkout)
+                )
             result["evaluators"][name] = {"ok": True, "commit": locked["commit"]}
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             result["evaluators"][name] = {"ok": False, "error": str(error)}
@@ -134,7 +144,7 @@ def diagnose(
         api_key = ""
         pinned_providers = ()
     result["toolbox"] = check_toolbox(endpoints, providers, api_key, pinned_providers)
-    result["ready_for_evaluation"] = result["evaluation_python"] and all(
+    result["ready_for_evaluation"] = (not requires_shared or result["evaluation_python"]) and all(
         v["ok"] for v in result["evaluators"].values()
     )
     result["ready_for_inference"] = bool(

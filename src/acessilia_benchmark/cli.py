@@ -106,6 +106,11 @@ def main():
     sub.add_argument("--profile", choices=["auto", "basic", "full", "runtime"], default="auto")
     sub.add_argument("--timeout", type=float, default=1800)
     sub = commands.add_parser("doctor")
+    sub.add_argument(
+        "--dataset",
+        choices=load_registry(workspace),
+        help="Verificar apenas o avaliador deste dataset após setup seletivo.",
+    )
     sub.add_argument("--acessilia-repo", type=Path)
     sub.add_argument("--python", type=Path)
     sub.add_argument(
@@ -159,7 +164,9 @@ def main():
             if args.fail_on_processing_review and result["processing_review"]:
                 parser.exit(1)
         elif args.action == "doctor":
-            result = diagnose(workspace, args.acessilia_repo, args.python, args.toolbox_url)
+            result = diagnose(
+                workspace, args.acessilia_repo, args.python, args.toolbox_url, args.dataset
+            )
             if args.output:
                 write(args.output, result)
             print(json.dumps(result, indent=2, ensure_ascii=False))
