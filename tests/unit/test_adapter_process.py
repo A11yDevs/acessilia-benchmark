@@ -140,10 +140,14 @@ def test_adapter_executes_directly_in_isolated_interpreter(
         assert "never-report" not in output.with_suffix(".metadata.json").read_text()
 
 
-def test_render_tools_are_available_through_cli(workspace, monkeypatch):
+@pytest.mark.parametrize("dataset", [None, "omnidocbench", "drdocbench-dev"])
+def test_render_tools_are_available_through_cli(workspace, monkeypatch, dataset):
     installed = []
     monkeypatch.setattr(cli.Workspace, "discover", lambda: workspace)
-    monkeypatch.setattr(cli, "install_render_tools", installed.append)
-    monkeypatch.setattr(sys, "argv", ["acessilia-benchmark", "setup-render-tools"])
+    monkeypatch.setattr(cli, "install_render_tools", lambda *args: installed.append(args))
+    argv = ["acessilia-benchmark", "setup-render-tools"]
+    if dataset:
+        argv.append(dataset)
+    monkeypatch.setattr(sys, "argv", argv)
     cli.main()
-    assert installed == [workspace]
+    assert installed == [(workspace, dataset)]

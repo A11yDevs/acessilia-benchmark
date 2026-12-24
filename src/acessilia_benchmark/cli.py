@@ -55,7 +55,10 @@ def main():
     sub.add_argument("--provider", help="Provider da Toolbox; requer engine structure.")
     sub = commands.add_parser("setup")
     sub.add_argument("dataset", choices=load_registry(workspace), nargs="?")
-    commands.add_parser("setup-render-tools", help="Instalar ferramentas locais de renderização.")
+    sub = commands.add_parser(
+        "setup-render-tools", help="Instalar ferramentas locais de renderização."
+    )
+    sub.add_argument("dataset", choices=("omnidocbench", "drdocbench-dev"), nargs="?")
     for action in ("prepare", "smoke"):
         sub = commands.add_parser(action)
         sub.add_argument("dataset", choices=load_registry(workspace))
@@ -177,7 +180,7 @@ def main():
         elif args.action == "import-predictions":
             import_predictions(workspace, args.run, args.source, args.label)
         elif args.action == "setup-render-tools":
-            install_render_tools(workspace)
+            install_render_tools(workspace, args.dataset)
         elif args.action == "setup":
             setup(workspace, args.dataset)
         elif args.action == "prepare":

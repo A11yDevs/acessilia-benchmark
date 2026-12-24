@@ -252,6 +252,17 @@ uv run acessilia-benchmark setup
 uv run acessilia-benchmark setup-render-tools
 ```
 
+Para instalar apenas o necessário para o OmniDocBench, use os comandos abaixo
+em vez da instalação completa. O checkout do DrDocBench é dispensado.
+
+```bash
+uv run acessilia-benchmark setup omnidocbench
+uv run acessilia-benchmark setup-render-tools omnidocbench
+```
+
+Para o DrDocBench, use `drdocbench-dev` nos dois comandos. Sem argumento,
+`setup-render-tools` mantém a instalação completa, incluindo `match-at`.
+
 O instalador guarda ferramentas e fontes em `data/tools/` e não altera os
 pacotes do sistema. Em outras distribuições, instale os requisitos conforme os
 avaliadores e deixe `magick` no `PATH`. Não instale ferramentas enquanto uma
