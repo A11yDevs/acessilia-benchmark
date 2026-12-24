@@ -169,7 +169,10 @@ async def process(source, mode):
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     entry = CACHE_DIR / hashlib.sha256(source.read_bytes()).hexdigest()
     if not entry.exists():
-        entry.write_text(Path('version.txt').read_text())
+        entry.write_text((Path(__file__).parents[1] / 'version.txt').read_text())
+    auxiliary = Path('var/output/canonical/fixed-second') / source.with_suffix('.json').name
+    auxiliary.parent.mkdir(parents=True, exist_ok=True)
+    auxiliary.write_text(entry.read_text())
     return {'text': entry.read_text()}
 """,
         "libs/docstruct/src/docstruct/export/markdown.py": "def document_to_markdown(doc): return doc['text']",
@@ -185,6 +188,9 @@ async def process(source, mode):
     shared = repo / "var/temp/cache"
     shared.mkdir(parents=True)
     (shared / "existing").write_text("preserve")
+    original = repo / "var/output/canonical/fixed-second/same.json"
+    original.parent.mkdir(parents=True)
+    original.write_text("preserve")
     for version in ("version-a", "version-b"):
         run = tmp_path / version
         (repo / "version.txt").write_text(version)
@@ -207,5 +213,6 @@ async def process(source, mode):
             timeout=15,
         )
         assert output.read_text() == version
+        assert original.read_text() == "preserve"
     assert list(shared.iterdir()) == [shared / "existing"]
     assert (shared / "existing").read_text() == "preserve"

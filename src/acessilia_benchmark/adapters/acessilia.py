@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import tempfile
+from contextlib import chdir
 from pathlib import Path
 
 
@@ -28,7 +29,8 @@ def main():
     request = json.loads(args.request.read_text(encoding="utf-8"))
     if set(request) != {"id", "images"} or not request["images"]:
         raise ValueError("Request inválido; somente id e imagens são permitidos.")
-    if any(not Path(path).is_file() for path in request["images"]):
+    images = [Path(path).absolute() for path in request["images"]]
+    if any(not path.is_file() for path in images):
         raise ValueError("Imagem de entrada ausente.")
     repo = args.repo.resolve()
     adapter_directory = Path(__file__).resolve().parent
@@ -46,7 +48,6 @@ def main():
         and settings.pddl_execute_dry_run
     ):
         raise RuntimeError("Desative PDDL_EXECUTE_DRY_RUN para avaliar conversão real.")
-    images = [Path(path) for path in request["images"]]
     structure_execution = None
     with tempfile.TemporaryDirectory(prefix="acessilia-benchmark-") as temporary:
         source = images[0]
@@ -90,7 +91,9 @@ def main():
             cache.CACHE_DIR = Path(temporary) / "cache"
             from backend.service import process
 
-            canonical = asyncio.run(process(source, mode=args.mode))
+            # Core also writes var/output/canonical relative to the process cwd.
+            with chdir(temporary):
+                canonical = asyncio.run(process(source, mode=args.mode))
         execution_metadata = canonical.get("metadata") or canonical.get("canonical_metadata") or {}
         status = execution_metadata.get("pddl_execution_status")
         if status in {"failed", "replan-required", "dry-run-completed"}:
