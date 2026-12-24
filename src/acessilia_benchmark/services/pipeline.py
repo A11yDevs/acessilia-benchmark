@@ -58,7 +58,7 @@ def run_dataset(
         raise ValueError("Dataset sem referências; use --profile runtime ou auto.")
     if limit < 0 or timeout <= 0 or evaluation_timeout <= 0:
         raise ValueError("Limite deve ser >= 0 e timeouts devem ser positivos.")
-    if offline and not skip_setup:
+    if offline and not skip_setup and profile != "runtime":
         raise ValueError("--offline requer --skip-setup e ambientes previamente preparados.")
     name = name or f"{dataset}-{datetime.now(UTC):%Y%m%dT%H%M%S}-{uuid4().hex[:8]}"
     destination = workspace.run_dir(name)
@@ -84,7 +84,7 @@ def run_dataset(
             digest(annotations),
             original_records=read(annotations),
         )
-    if not skip_setup:
+    if not skip_setup and profile != "runtime":
         setup(workspace, dataset)
         if profile == "full" and dataset != OLMOCR_DATASET:
             install_render_tools(workspace, dataset)
@@ -99,6 +99,7 @@ def run_dataset(
         seed,
         window_size=window_size,
         selection_file=selection_file,
+        runtime_only=profile == "runtime",
     )
     predict(workspace, name, repo, selected, timeout, engine=engine, provider=provider)
     evaluate(workspace, name, profile, timeout=evaluation_timeout)

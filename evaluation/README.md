@@ -164,6 +164,10 @@ uv run acessilia-benchmark setup olmocr-bench
 uv run acessilia-benchmark smoke olmocr-bench --run check-olmocr
 ```
 
+Com `run --profile runtime`, o pipeline dispensa o setup do avaliador e do
+Chromium. Se o ambiente ainda não tiver lock, prepare uma nova rodada após
+o setup para calcular métricas de qualidade.
+
 O `setup` instala as dependências fixadas do avaliador e o Chromium do Playwright
 em `vendor/`. A máquina também precisa das bibliotecas de sistema do Chromium.
 `basic` e `full` executam o mesmo protocolo oficial da Ai2, com KaTeX para fórmulas.

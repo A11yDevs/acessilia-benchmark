@@ -64,7 +64,7 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
         raise ValueError("Perfil inválido; use auto, basic, full ou runtime.")
     if not 0 < timeout < float("inf"):
         raise ValueError("Timeout deve ser positivo e finito.")
-    destination, plan = load_plan(workspace, name)
+    destination, plan = load_plan(workspace, name, check_lock=profile != "runtime")
     if profile == "auto":
         profile = "full" if plan["evaluator"] else "runtime"
     if profile == "runtime":
@@ -73,6 +73,10 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
         return
     if plan["evaluator"] is None:
         raise ValueError("Dataset sem referências; use evaluate --profile runtime.")
+    if plan["environment_lock_sha256"] is None:
+        raise ValueError(
+            "Rodada runtime sem lock do avaliador. Execute setup e prepare uma nova rodada."
+        )
     hashes = validate_predictions(destination, plan)
     binding = evaluation_binding(destination, plan, profile)
     repo, spec = evaluator(workspace, plan["dataset"])

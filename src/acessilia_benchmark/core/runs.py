@@ -32,6 +32,7 @@ def prepare(
     fixture=False,
     window_size=2,
     selection_file=None,
+    runtime_only=False,
 ):
     destination = workspace.run_dir(name)
     if destination.exists():
@@ -99,6 +100,8 @@ def prepare(
     predictions = [case["prediction"] for case in cases]
     if len(predictions) != len(set(predictions)):
         raise ValueError("Colisão de nomes de previsões.")
+    lock = environment_lock(workspace, dataset)
+    lock_hash = None if runtime_only and not lock.is_file() else digest(lock)
     destination.mkdir(parents=True)
     if selection_manifest is not None:
         shutil.copyfile(selection_source, destination / "selection.json")
@@ -128,7 +131,7 @@ def prepare(
         "unique_pages": len(inputs),
         "windows": len(cases),
         "evaluator": load_registry(workspace)[dataset]["evaluator"],
-        "environment_lock_sha256": digest(environment_lock(workspace, dataset)),
+        "environment_lock_sha256": lock_hash,
         "created_at": datetime.now(UTC).isoformat(),
         "input_sha256": {path: digest(Path(path)) for path in inputs},
         "reference_sha256": {path: digest(Path(path)) for path in references},
@@ -154,7 +157,7 @@ def run_reference_hashes(destination, plan):
     return references
 
 
-def load_plan(workspace: Workspace, name):
+def load_plan(workspace: Workspace, name, *, check_lock=True):
     destination = workspace.run_dir(name)
     plan = read(destination / "plan.json")
     if plan.get("schema_version") != 2:
@@ -171,7 +174,13 @@ def load_plan(workspace: Workspace, name):
         local_path(destination / "predictions", case["prediction"])
     if plan["evaluator"] != load_registry(workspace)[plan["dataset"]]["evaluator"]:
         raise ValueError("A configuração do avaliador mudou desde a preparação.")
-    if plan["environment_lock_sha256"] != digest(environment_lock(workspace, plan["dataset"])):
+    lock_hash = plan["environment_lock_sha256"]
+    if (
+        check_lock
+        and plan["evaluator"] is not None
+        and lock_hash is not None
+        and lock_hash != digest(environment_lock(workspace, plan["dataset"]))
+    ):
         raise ValueError("O lock Python mudou desde a preparação.")
     references = run_reference_hashes(destination, plan)
     if plan["dataset"] == "omnidocbench" and not references:

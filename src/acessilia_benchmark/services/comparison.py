@@ -38,7 +38,7 @@ def _dr_reclassified_formulas(artifacts, artifact_hashes):
 
 
 def _load(workspace, name, profile):
-    destination, plan = load_plan(workspace, name)
+    destination, plan = load_plan(workspace, name, check_lock=profile != "runtime")
     artifacts = destination / ("runtime-report" if profile == "runtime" else profile)
     verify_seal(artifacts / "summary.json")
     summary = read(artifacts / "summary.json")
@@ -89,7 +89,7 @@ def _load(workspace, name, profile):
     return plan, summary
 
 
-def _signature(plan):
+def _signature(plan, profile="full"):
     # Paths and run timestamps differ; content and exact case grouping must agree.
     reference_hashes = plan["reference_sha256"]
 
@@ -110,7 +110,7 @@ def _signature(plan):
         "window_size": plan["window_size"],
         "selection": plan.get("selection"),
         "evaluator": plan["evaluator"],
-        "lock": plan["environment_lock_sha256"],
+        "lock": None if profile == "runtime" else plan["environment_lock_sha256"],
         "cases": sorted(
             (
                 case["id"],
@@ -312,7 +312,7 @@ def compare(
         raise ValueError("Tolerância deve ser finita e >= 0.")
     left_plan, left = _load(workspace, base, profile)
     right_plan, right = _load(workspace, candidate, profile)
-    if _signature(left_plan) != _signature(right_plan):
+    if _signature(left_plan, profile) != _signature(right_plan, profile):
         raise ValueError(
             "Rodadas incompatíveis: dataset, amostra, referências ou avaliador diferem."
         )
