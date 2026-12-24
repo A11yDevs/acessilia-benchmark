@@ -49,10 +49,22 @@ def olmocr_environment(workspace, repo):
     }
 
 
-def check_olmocr_installation(workspace, env):
+def check_olmocr_python(workspace, env):
     python = olmocr_python(workspace)
     if not python.is_file():
         raise ValueError("Ambiente Ai2 ausente; execute setup olmocr-bench.")
+    version = subprocess.check_output([str(python), "--version"], text=True, env=env).strip()
+    if version != f"Python {EVALUATION_PYTHON_VERSION}":
+        raise ValueError(
+            f"Ambiente Ai2 com {version}, esperado Python {EVALUATION_PYTHON_VERSION}. "
+            "Mova vendor/olmocr-env para outro local e execute setup olmocr-bench para recriá-lo."
+        )
+    return version
+
+
+def check_olmocr_installation(workspace, env):
+    version = check_olmocr_python(workspace, env)
+    python = olmocr_python(workspace)
     probe = """from playwright.sync_api import sync_playwright
 with sync_playwright() as manager:
     browser = manager.chromium.launch(headless=True, timeout=15000)
@@ -67,6 +79,7 @@ with sync_playwright() as manager:
             "Falha ao iniciar Chromium headless. Verifique o headless shell e as "
             "bibliotecas do sistema e execute setup olmocr-bench."
         ) from error
+    return version
 
 
 def setup(workspace: Workspace, dataset=None):
@@ -99,6 +112,7 @@ def setup(workspace: Workspace, dataset=None):
                     check=True,
                     env=env,
                 )
+            check_olmocr_python(workspace, env)
             subprocess.run(
                 [
                     "uv",
@@ -169,10 +183,10 @@ def runtime_versions(workspace: Workspace, profile, dataset=None, *, env=None):
         if ai2
         else (render_environment(workspace) if profile == "full" else os.environ.copy())
     )
-    if ai2:
-        check_olmocr_installation(workspace, env)
     versions = {
-        "python": subprocess.check_output([str(python), "--version"], text=True, env=env).strip()
+        "python": check_olmocr_installation(workspace, env)
+        if ai2
+        else subprocess.check_output([str(python), "--version"], text=True, env=env).strip()
     }
     versions["packages"] = json.loads(
         subprocess.check_output(
