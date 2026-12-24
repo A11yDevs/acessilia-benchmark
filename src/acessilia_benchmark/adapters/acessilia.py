@@ -81,6 +81,13 @@ def main():
                 raise RuntimeError("Provider retornou cache_hit=true apesar de no_cache.")
             canonical = payload_to_canonical(payload)
         else:
+            from backend.services import cache
+
+            # Core uses a checkout-relative cache independent of DATA_DIR. Each
+            # adapter subprocess handles one case, including on retries.
+            if not hasattr(cache, "CACHE_DIR"):
+                raise RuntimeError("Não foi possível isolar o cache local do Core.")
+            cache.CACHE_DIR = Path(temporary) / "cache"
             from backend.service import process
 
             canonical = asyncio.run(process(source, mode=args.mode))

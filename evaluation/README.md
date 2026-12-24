@@ -184,7 +184,14 @@ referências. Essa entrada fica registrada no plano.
 requisições contêm identificador e imagens, sem referências.
 
 O Core executa com diretórios isolados em `runs/<rodada>/runtime/` para dados,
-logs e temporários. O adaptador desativa dry-run e recusa estados inválidos. O
+logs e temporários. Na engine `pipeline`, cada chamada do adaptador usa um
+cache local vazio e temporário, inclusive ao repetir um caso. Assim, o Core
+não lê nem altera o cache de processamento do checkout em `var/temp/cache`.
+Essa medida não altera caches remotos dos provedores. Para comparar versões
+avaliadas antes dessa correção, execute novas inferências em novas rodadas.
+Reavaliar o Markdown antigo mantém eventuais respostas reutilizadas.
+
+O adaptador desativa dry-run e recusa estados inválidos. O
 commit do Core, dependências, configuração não secreta e identidade reportada
 pela API/providers Toolbox são registrados. `predict` recusa iniciar se algum
 provider configurado não estiver saudável. A pré-verificação não garante sucesso

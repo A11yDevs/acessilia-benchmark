@@ -1,5 +1,6 @@
 """The Core interpreter can execute the adapter without installing the benchmark."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -31,6 +32,7 @@ def test_adapter_executes_directly_in_isolated_interpreter(
             "from types import SimpleNamespace\n"
             f"settings = SimpleNamespace(pipeline_engine='legacy', toolbox_use_remote_cache={use_cache!r})\n"
         ),
+        "backend/services/cache.py": "from pathlib import Path\nCACHE_DIR = Path('var/temp/cache')\n",
         "backend/service.py": (
             "async def process(source, mode):\n"
             "    return {'text': 'converted by Core', 'metadata': "
@@ -151,3 +153,59 @@ def test_render_tools_are_available_through_cli(workspace, monkeypatch, dataset)
     monkeypatch.setattr(sys, "argv", argv)
     cli.main()
     assert installed == [(workspace, dataset)]
+
+
+def test_pipeline_does_not_reuse_core_cache_across_runs(tmp_path):
+    repo = tmp_path / "core"
+    files = {
+        "backend/config/settings.py": "from types import SimpleNamespace\nsettings = SimpleNamespace(pipeline_engine='legacy')",
+        "backend/services/cache.py": "from pathlib import Path\nCACHE_DIR = Path('var/temp/cache')",
+        "backend/service.py": """
+import hashlib
+from pathlib import Path
+from backend.services.cache import CACHE_DIR
+
+async def process(source, mode):
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    entry = CACHE_DIR / hashlib.sha256(source.read_bytes()).hexdigest()
+    if not entry.exists():
+        entry.write_text(Path('version.txt').read_text())
+    return {'text': entry.read_text()}
+""",
+        "libs/docstruct/src/docstruct/export/markdown.py": "def document_to_markdown(doc): return doc['text']",
+    }
+    for name, content in files.items():
+        target = repo / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    pdf = tmp_path / "same.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    request = tmp_path / "request.json"
+    write(request, {"id": "same", "images": [str(pdf)]})
+    shared = repo / "var/temp/cache"
+    shared.mkdir(parents=True)
+    (shared / "existing").write_text("preserve")
+    for version in ("version-a", "version-b"):
+        run = tmp_path / version
+        (repo / "version.txt").write_text(version)
+        output = run / "prediction.md"
+        subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-S",
+                acessilia.__file__,
+                "--repo",
+                repo,
+                "--request",
+                request,
+                "--output",
+                output,
+            ],
+            env={**os.environ, "DATA_DIR": str(run / "data"), "TEMP_DIR": str(run / "tmp")},
+            check=True,
+            timeout=15,
+        )
+        assert output.read_text() == version
+    assert list(shared.iterdir()) == [shared / "existing"]
+    assert (shared / "existing").read_text() == "preserve"

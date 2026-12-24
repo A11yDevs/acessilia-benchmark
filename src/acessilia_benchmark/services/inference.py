@@ -91,7 +91,11 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
             if plan["dataset"] == OLMOCR_DATASET
             else "original image; lossless raster PDF for 2-page windows"
         ),
-        "cache": "isolated Core storage; external provider caches follow server configuration",
+        "cache": (
+            "per-invocation temporary Core cache; external provider caches follow server configuration"
+            if engine == "pipeline"
+            else "external provider caches follow server configuration"
+        ),
         "mode": "normal",
         "engine": engine,
         "provider": provider,
