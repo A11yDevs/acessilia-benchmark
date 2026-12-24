@@ -537,3 +537,32 @@ def test_quality_accepts_isolated_pipeline_and_structure(workspace, dataset_fact
     evaluated(workspace, "base", system={"engine": "pipeline", "cache": ISOLATED_CORE_CACHE})
     evaluated(workspace, "candidate", system={"engine": "structure"})
     assert comparison.compare(workspace, "base", "candidate", "basic")["verdict"] == "no_regression"
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "plan.json",
+        "inference.json",
+        "system.json",
+        "timings.jsonl",
+        "prediction-manifest.json.sha256",
+        None,
+    ],
+)
+def test_import_requires_manifest_only_for_recognizable_runs(workspace, dataset_factory, marker):
+    dataset_factory()
+    dst, plan = prepare(workspace, "omnidocbench", "replay", workspace.data, 0, 42)
+    src = workspace.root / "old" / "predictions"
+    for case in plan["cases"]:
+        path = src / case["prediction"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("external")
+    if marker:
+        (src.parent / marker).touch()
+        with pytest.raises(ValueError, match="prediction-manifest.json"):
+            import_predictions(workspace, "replay", src, "old")
+        assert not (dst / "predictions").exists()
+    else:
+        import_predictions(workspace, "replay", src, "external")
+        validate_predictions(dst, plan)

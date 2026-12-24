@@ -311,8 +311,25 @@ def import_predictions(workspace, name, source, label):
     if plan["fixture"]:
         raise ValueError("Não importe previsões em uma autoverificação.")
     original = source.resolve()
-    if original.name == "predictions" and (original.parent / "prediction-manifest.json").is_file():
-        require_isolated_core_cache(original.parent)
+    run = original.parent
+    manifest = run / "prediction-manifest.json"
+    if original.name == "predictions":
+        if manifest.is_file():
+            require_isolated_core_cache(run)
+        elif any(
+            (run / marker).exists()
+            for marker in (
+                "plan.json",
+                "inference.json",
+                "system.json",
+                "timings.jsonl",
+                "prediction-manifest.json.sha256",
+            )
+        ):
+            raise ValueError(
+                "Rodada sem prediction-manifest.json. Restaure o manifesto original "
+                "ou execute uma nova inferência."
+            )
     prediction_hashes(source, plan)
     output = destination / "predictions"
     if output.exists():
