@@ -289,6 +289,9 @@ original selado e o `plan.json` vinculado a ele. Os planos devem concordar
 quanto ao dataset, à revisão, à seleção, ao mapeamento dos casos e aos hashes
 das entradas e referências. O ambiente do avaliador pode mudar na reavaliação.
 Os caminhos e hashes dos arquivos Markdown também são conferidos antes da cópia.
+Para previsões do Acessilia, o Benchmark confere os hashes do Markdown e dos
+metadados de cada caso com `inference.json` ao criar o manifesto, validar
+a rodada e importar as previsões. Preserve esses arquivos junto com `system.json`.
 A cada migração, o novo manifesto preserva a origem, os hashes dos manifestos
 anteriores e, para o Core, o commit, a engine e a política de cache. Importações
 antigas sem proveniência verificável não podem ser reimportadas nem comparadas

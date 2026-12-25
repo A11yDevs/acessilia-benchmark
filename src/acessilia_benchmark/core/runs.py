@@ -206,6 +206,52 @@ def prediction_hashes(folder, plan):
     return {name: digest(local_path(folder, name)) for name in sorted(expected)}
 
 
+def _metadata_hashes(folder):
+    return {
+        path.relative_to(folder).as_posix(): digest(path)
+        for path in folder.rglob("*.metadata.json")
+    }
+
+
+def _check_inference(destination, plan, manifest, folder):
+    """Match each published file to the checkpoint recorded when its case finished."""
+    path = destination / "inference.json"
+    verify_seal(path)
+    if manifest.get("evidence", {}).get("inference.json") != digest(path):
+        raise ValueError("Evidência de inferência divergente do manifesto.")
+    evidence = read(path)
+    if evidence.get("plan_sha256") != manifest["plan_sha256"]:
+        raise ValueError("Inferência pertence a outro plano.")
+    if evidence.get("system_sha256") != digest(destination / "system.json"):
+        raise ValueError("Sistema da inferência alterado.")
+    rows = {row["id"]: row for row in evidence["cases"]}
+    if (
+        evidence["status"] != "ok"
+        or len(rows) != len(evidence["cases"])
+        or set(rows) != {case["id"] for case in plan["cases"]}
+    ):
+        raise ValueError("Inferência incompleta ou duplicada.")
+    expected_metadata = {}
+    for case in plan["cases"]:
+        row = rows[case["id"]]
+        if row["status"] != "ok":
+            raise ValueError("Inferência contém falhas.")
+        name = case["prediction"]
+        if not row.get("prediction_sha256") or row["prediction_sha256"] != manifest["files"].get(
+            name
+        ):
+            raise ValueError(f"Previsão divergente da inferência: {case['id']}")
+        if row.get("metadata_sha256") is not None:
+            expected_metadata[Path(name).with_suffix(".metadata.json").as_posix()] = row[
+                "metadata_sha256"
+            ]
+    if (
+        manifest.get("metadata", {}) != expected_metadata
+        or _metadata_hashes(folder) != expected_metadata
+    ):
+        raise ValueError("Metadados divergentes da inferência.")
+
+
 def freeze_predictions(destination, plan, origin):
     hashes = prediction_hashes(destination / "predictions", plan)
     evidence = {
@@ -213,10 +259,7 @@ def freeze_predictions(destination, plan, origin):
         for name in ("system.json", "inference.json", "timings.jsonl")
         if (destination / name).is_file()
     }
-    metadata = {
-        path.relative_to(destination / "predictions").as_posix(): digest(path)
-        for path in (destination / "predictions").rglob("*.metadata.json")
-    }
+    metadata = _metadata_hashes(destination / "predictions")
     manifest = {
         "schema_version": 1,
         "plan_sha256": digest(destination / "plan.json"),
@@ -225,6 +268,8 @@ def freeze_predictions(destination, plan, origin):
         "evidence": evidence,
         "metadata": metadata,
     }
+    if origin["kind"] == "acessilia":
+        _check_inference(destination, plan, manifest, destination / "predictions")
     write(destination / "prediction-manifest.json", manifest)
     seal(destination / "prediction-manifest.json")
 
@@ -245,18 +290,10 @@ def validate_predictions(destination, plan):
     for name, expected in manifest.get("evidence", {}).items():
         if digest(local_path(destination, name)) != expected:
             raise ValueError(f"Evidência de inferência alterada: {name}")
-    for name, expected in manifest.get("metadata", {}).items():
-        if digest(local_path(destination / "predictions", name)) != expected:
-            raise ValueError(f"Metadados de inferência alterados: {name}")
     if origin == "acessilia":
-        verify_seal(destination / "inference.json")
-        evidence = read(destination / "inference.json")
-        ids = [row["id"] for row in evidence["cases"]]
-        expected = {case["id"] for case in plan["cases"]}
-        if evidence["status"] != "ok" or set(ids) != expected or len(ids) != len(expected):
-            raise ValueError("Inferência incompleta ou duplicada.")
-        if any(row["status"] != "ok" for row in evidence["cases"]):
-            raise ValueError("Inferência contém falhas.")
+        _check_inference(destination, plan, manifest, destination / "predictions")
+    elif manifest.get("metadata", {}) != _metadata_hashes(destination / "predictions"):
+        raise ValueError("Metadados de inferência alterados.")
     return hashes
 
 
@@ -431,7 +468,9 @@ def _import_predictions(destination, plan, source, label):
                 raise ValueError("Manifestos de origem conflitantes no caminho de importação.")
             source_manifest = candidate
             provenance = _provenance(run, candidate)
-            _migration_plan(run, candidate, plan)
+            original = _migration_plan(run, candidate, plan)
+            if candidate["origin"]["kind"] == "acessilia":
+                _check_inference(run, original, candidate, source)
             provenance = {**provenance, "manifests": [*provenance["manifests"], digest(manifest)]}
         elif any(
             (run / marker).exists()

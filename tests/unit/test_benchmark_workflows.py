@@ -53,7 +53,16 @@ def evaluated(
         evidence = {
             "status": "ok",
             "system_sha256": digest(destination / "system.json"),
-            "cases": [{"id": case["id"], "status": "ok"} for case in plan["cases"]],
+            "plan_sha256": digest(destination / "plan.json"),
+            "cases": [
+                {
+                    "id": case["id"],
+                    "status": "ok",
+                    "prediction_sha256": digest(destination / "predictions" / case["prediction"]),
+                    "metadata_sha256": None,
+                }
+                for case in plan["cases"]
+            ],
         }
         write(destination / "inference.json", evidence)
         seal(destination / "inference.json")
@@ -688,13 +697,15 @@ def test_import_checks_both_parents_regardless_of_folder_name(
     workspace, dataset_factory, layout, kind
 ):
     dataset_factory()
-    src, plan = imported(workspace, "original")
+    if kind == "legacy":
+        src = evaluated(
+            workspace, "original", system={"engine": "pipeline", "cache": "legacy"}
+        ).parent
+    else:
+        src, plan = imported(workspace, "original")
+        if kind == "selfcheck":
+            freeze_predictions(src, plan, {"kind": "selfcheck"})
     folder = src / "predictions"
-    if kind == "selfcheck":
-        freeze_predictions(src, plan, {"kind": "selfcheck"})
-    elif kind == "legacy":
-        write(src / "system.json", {"engine": "pipeline", "cache": "legacy"})
-        freeze_predictions(src, plan, {"kind": "acessilia"})
     if layout == "renamed":
         folder = folder.rename(src / "markdown")
     elif layout == "outgoing":
@@ -814,3 +825,71 @@ def test_only_one_prediction_writer_per_run(workspace, dataset_factory, monkeypa
         migrate()
     assert (dst / "predictions" / filename).read_text() == "external"
     validate_predictions(dst, plan)
+
+
+@pytest.mark.parametrize("change", ["markdown", "metadata", "added", "missing"])
+def test_freeze_detects_case_changes_before_last_prediction(
+    workspace, partial, monkeypatch, change
+):
+    _, _, calls = partial
+    dst, plan = prepare(workspace, "omnidocbench", "concurrent-edit", workspace.data, 2, 42)
+    first = dst / "predictions" / plan["cases"][0]["prediction"]
+    meta = first.with_suffix(".metadata.json")
+    generate = inference.run_logged
+
+    def edit(command, log, **kwargs):
+        result = generate(command, log, **kwargs)
+        if len(calls) == 3:
+            if change in ("metadata", "missing"):
+                write(meta, {"original": True})
+        elif change == "markdown":
+            first.write_text("changed after checkpoint")
+        elif change == "missing":
+            meta.unlink()
+        else:
+            write(meta, {"original": False})
+        return result
+
+    monkeypatch.setattr(inference, "run_logged", edit)
+    with pytest.raises(ValueError, match="Previsão divergente|Metadados de inferência"):
+        inference.predict(workspace, "concurrent-edit", workspace.root, None)
+    # The runtime report can reject metadata first. Check the seal independently.
+    with pytest.raises(ValueError, match="divergente"):
+        freeze_predictions(dst, plan, {"kind": "acessilia"})
+    assert not (dst / "prediction-manifest.json").exists()
+
+
+@pytest.mark.parametrize("change", ["markdown", "metadata", "plan"])
+def test_validate_and_migrate_reject_resealed_inconsistent_evidence(
+    workspace, dataset_factory, change
+):
+    dataset_factory()
+    src = evaluated(
+        workspace, "old", system={"engine": "pipeline", "cache": ISOLATED_CORE_CACHE}
+    ).parent
+    plan = read(src / "plan.json")
+    path = src / "prediction-manifest.json"
+    manifest = read(path)
+    filename = plan["cases"][0]["prediction"]
+    if change == "plan":
+        evidence = read(src / "inference.json")
+        evidence["plan_sha256"] = "0" * 64
+        write(src / "inference.json", evidence)
+        seal(src / "inference.json")
+        manifest["evidence"]["inference.json"] = digest(src / "inference.json")
+    else:
+        key = "files"
+        if change == "metadata":
+            key = "metadata"
+            filename = Path(filename).with_suffix(".metadata.json").as_posix()
+        target = src / "predictions" / filename
+        target.write_text("changed")
+        manifest[key][filename] = digest(target)
+    write(path, manifest)
+    seal(path)
+    with pytest.raises(ValueError, match="divergente|outro plano"):
+        validate_predictions(src, plan)
+    dst, _ = prepare(workspace, "omnidocbench", "new", workspace.data, 0, 42)
+    with pytest.raises(ValueError, match="divergente|outro plano"):
+        import_predictions(workspace, "new", src / "predictions", "migration")
+    assert not (dst / "predictions").exists()
