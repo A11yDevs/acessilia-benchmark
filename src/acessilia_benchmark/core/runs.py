@@ -518,6 +518,12 @@ def _import_predictions(destination, plan, source, label):
             shutil.copyfile(local_path(source, name), target)
             if digest(target) != expected:
                 raise ValueError("Previsão alterada durante a importação.")
+            try:
+                with target.open(encoding="utf-8") as stream:
+                    while stream.read(65536):
+                        pass
+            except UnicodeDecodeError as error:
+                raise ValueError(f"Previsão com UTF-8 inválido: {name}") from error
         stage.rename(output)
     freeze_predictions(
         destination,

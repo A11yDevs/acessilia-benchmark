@@ -369,7 +369,9 @@ vazia. `case_metrics` preserva as observações na unidade do plano. Agrupamento
 por documento só é produzido para um `document_id` explícito; grupo de seleção
 é uma dimensão separada.
 
-O importador recebe um `.md` UTF-8 por caso, com o caminho relativo registrado em
+O importador recebe um `.md` UTF-8 por caso. Se houver bytes inválidos, informa
+o caminho e interrompe a importação antes de publicar as previsões. Corrija o
+arquivo e repita a importação na mesma rodada. Use o caminho relativo registrado em
 `plan.json` no campo `cases[].prediction`. Uma etapa externa de OCR, tabelas ou
 fórmulas pode gerar esses arquivos e ser comparada pelo componente correspondente
 em `summary.json`. Compare apenas métricas com referência para a etapa testada.
