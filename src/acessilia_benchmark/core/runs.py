@@ -1,8 +1,10 @@
 """Create immutable evaluation plans and validate artifacts."""
 
+import fcntl
 import re
 import shutil
 import tempfile
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -395,8 +397,24 @@ def _migration_plan(run, manifest, destination_plan):
     return original
 
 
+@contextmanager
+def prediction_lock(destination):
+    # Keep the same lock file used by existing predict processes.
+    with (destination / ".inference.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("Outra inferência ou importação está usando esta rodada.") from error
+        yield
+
+
 def import_predictions(workspace, name, source, label):
     destination, plan = load_plan(workspace, name)
+    with prediction_lock(destination):
+        _import_predictions(destination, plan, source, label)
+
+
+def _import_predictions(destination, plan, source, label):
     if plan["fixture"]:
         raise ValueError("Não importe previsões em uma autoverificação.")
     source_manifest = None

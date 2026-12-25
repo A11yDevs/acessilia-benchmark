@@ -279,6 +279,10 @@ uv run acessilia-benchmark import-predictions --run base-reavaliada \
     --source runs/base-antiga/predictions --label "Reavaliação de base-antiga"
 ```
 
+`predict` e `import-predictions` usam o mesmo bloqueio por rodada até concluir
+o manifesto. Se houver uma gravação em andamento, a segunda operação falha
+sem substituir os arquivos. Para comparar previsões, use rodadas distintas.
+
 O importador procura evidências de rodada junto à pasta informada e ao destino
 de links simbólicos, mesmo após renomeação. Se encontrar uma rodada, exige o manifesto
 original selado e o `plan.json` vinculado a ele. Os planos devem concordar

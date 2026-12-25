@@ -1,6 +1,5 @@
 """Run Acessilia with validated requests, isolated storage and sealed evidence."""
 
-import fcntl
 import hashlib
 import json
 import os
@@ -9,7 +8,7 @@ from pathlib import Path
 
 from ..adapters import acessilia
 from ..core.olmocr import DATASET as OLMOCR_DATASET
-from ..core.runs import ISOLATED_CORE_CACHE, freeze_predictions, load_plan
+from ..core.runs import ISOLATED_CORE_CACHE, freeze_predictions, load_plan, prediction_lock
 from ..core.workspace import Workspace
 from ..io import digest, local_path, read, seal, verify_seal, write
 from ..processes import git, run_logged
@@ -30,11 +29,7 @@ def predict(
     resume: bool = False,
 ) -> None:
     destination, _ = load_plan(workspace, name)
-    with (destination / ".inference.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise ValueError("Outra inferência está usando esta rodada.") from error
+    with prediction_lock(destination):
         _predict(workspace, name, repo, python, timeout, engine, provider, resume)
 
 

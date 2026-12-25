@@ -758,3 +758,59 @@ def test_migration_requires_matching_sealed_source_plan(workspace, dataset_facto
     with pytest.raises(ValueError, match="Planos incompatíveis|plano original|Plano original"):
         import_predictions(workspace, "new", src / "predictions", "migration")
     assert not (dst / "predictions").exists()
+
+
+@pytest.mark.parametrize("writer", ["predict", "import", "manifest"])
+def test_only_one_prediction_writer_per_run(workspace, dataset_factory, monkeypatch, writer):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from acessilia_benchmark.core import runs
+
+    dataset_factory()
+    dst, plan = prepare(workspace, "omnidocbench", "target", workspace.data, 1, 42)
+    source = workspace.root / "external"
+    source.mkdir()
+    filename = plan["cases"][0]["prediction"]
+    (source / filename).write_text("external")
+    started, release = Event(), Event()
+
+    def pause():
+        started.set()
+        assert release.wait(10)
+
+    def predict():
+        inference.predict(workspace, "target", workspace.root, None)
+
+    def migrate():
+        import_predictions(workspace, "target", source, "migration")
+
+    def paused_predict(*args):
+        pause()
+
+    monkeypatch.setattr(inference, "_predict", paused_predict)
+    if writer != "predict":
+        obj, attr = (
+            (runs.shutil, "copyfile") if writer == "import" else (runs, "freeze_predictions")
+        )
+        original = getattr(obj, attr)
+
+        def paused_write(*args):
+            pause()
+            return original(*args)
+
+        monkeypatch.setattr(obj, attr, paused_write)
+    first, second = (predict, migrate) if writer == "predict" else (migrate, predict)
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(first)
+        try:
+            assert started.wait(10)
+            with pytest.raises(ValueError, match="Outra inferência ou importação"):
+                second()
+        finally:
+            release.set()
+        future.result()
+    if writer == "predict":
+        migrate()
+    assert (dst / "predictions" / filename).read_text() == "external"
+    validate_predictions(dst, plan)
