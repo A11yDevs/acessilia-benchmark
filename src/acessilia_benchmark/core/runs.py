@@ -215,13 +215,29 @@ def _metadata_hashes(folder):
     }
 
 
-def _check_inference(destination, plan, manifest, folder):
-    """Match each published file to the checkpoint recorded when its case finished."""
+def inference_evidence(destination, manifest):
+    """Read the exact bytes bound to the manifest and check the ordered timing rows."""
     path = destination / "inference.json"
     verify_seal(path)
-    if manifest.get("evidence", {}).get("inference.json") != digest(path):
+    hashes = manifest.get("evidence", {})
+    raw = path.read_bytes()
+    if hashes.get("inference.json") != hashlib.sha256(raw).hexdigest():
         raise ValueError("Evidência de inferência divergente do manifesto.")
-    evidence = read(path)
+    evidence = json.loads(raw)
+    timings = destination / "timings.jsonl"
+    if not timings.is_file():
+        raise ValueError("Evidência divergente: timings.jsonl ausente.")
+    raw = timings.read_bytes()
+    if hashes.get("timings.jsonl") != hashlib.sha256(raw).hexdigest():
+        raise ValueError("Hash de timings.jsonl divergente do manifesto.")
+    if [json.loads(line) for line in raw.splitlines()] != evidence["cases"]:
+        raise ValueError("timings.jsonl divergente de inference.json.")
+    return evidence
+
+
+def _check_inference(destination, plan, manifest, folder):
+    """Match each published file to the checkpoint recorded when its case finished."""
+    evidence = inference_evidence(destination, manifest)
     if evidence.get("plan_sha256") != manifest["plan_sha256"]:
         raise ValueError("Inferência pertence a outro plano.")
     if evidence.get("system_sha256") != digest(destination / "system.json"):

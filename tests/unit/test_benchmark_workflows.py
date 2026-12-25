@@ -61,12 +61,17 @@ def evaluated(
                     "status": "ok",
                     "prediction_sha256": digest(destination / "predictions" / case["prediction"]),
                     "metadata_sha256": None,
+                    "seconds": 1.0,
+                    "pages": 1,
                 }
                 for case in plan["cases"]
             ],
         }
         write(destination / "inference.json", evidence)
         seal(destination / "inference.json")
+        (destination / "timings.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in evidence["cases"])
+        )
         freeze_predictions(destination, plan, {"kind": "acessilia"})
     artifacts = destination / "basic"
     binding = evaluation_binding(destination, plan, "basic", source_hashes=source_hashes)
@@ -861,7 +866,9 @@ def test_freeze_detects_case_changes_before_last_prediction(
     assert not (dst / "prediction-manifest.json").exists()
 
 
-@pytest.mark.parametrize("change", ["markdown", "metadata", "plan"])
+@pytest.mark.parametrize(
+    "change", ["markdown", "metadata", "plan", "timings", "missing", "unbound"]
+)
 def test_validate_and_migrate_reject_resealed_inconsistent_evidence(
     workspace, dataset_factory, change
 ):
@@ -873,7 +880,21 @@ def test_validate_and_migrate_reject_resealed_inconsistent_evidence(
     path = src / "prediction-manifest.json"
     manifest = read(path)
     filename = plan["cases"][0]["prediction"]
-    if change == "plan":
+    if change in {"timings", "missing", "unbound"}:
+        timing = src / "timings.jsonl"
+        if change == "timings":
+            rows = read(src / "inference.json")["cases"]
+            rows[0]["seconds"] = 0.01
+            timing.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            manifest["evidence"][timing.name] = digest(timing)
+        else:
+            del manifest["evidence"][timing.name]
+            if change == "missing":
+                timing.unlink()
+        if change != "unbound":
+            with pytest.raises(ValueError, match="timings.jsonl"):
+                freeze_predictions(src, plan, {"kind": "acessilia"})
+    elif change == "plan":
         evidence = read(src / "inference.json")
         evidence["plan_sha256"] = "0" * 64
         write(src / "inference.json", evidence)

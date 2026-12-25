@@ -143,6 +143,28 @@ def test_processing_diagnostics_are_reported_without_assuming_success(tmp_path):
     assert processing_assessment(tmp_path, plan, "imported")["status"] == "not_available"
 
 
+def _write_report_evidence(destination, plan, *, reported_seconds=1):
+    write(destination / "system.json", {"engine": "pipeline", "cache": ISOLATED_CORE_CACHE})
+    row = {
+        "id": plan["cases"][0]["id"],
+        "status": "ok",
+        "seconds": 1,
+        "pages": plan["unique_pages"],
+    }
+    evidence = destination / "inference.json"
+    write(evidence, {"cases": [row]})
+    seal(evidence)
+    timings = destination / "timings.jsonl"
+    timings.write_text(json.dumps({**row, "seconds": reported_seconds}) + "\n")
+    write(
+        destination / "prediction-manifest.json",
+        {
+            "origin": {"kind": "acessilia"},
+            "evidence": {p.name: digest(p) for p in (evidence, timings)},
+        },
+    )
+
+
 def test_formula_pages_require_core_formula_diagnostics_to_claim_clean_processing(tmp_path):
     plan = {
         "fixture": False,
@@ -158,7 +180,7 @@ def test_formula_pages_require_core_formula_diagnostics_to_claim_clean_processin
         "dataset_revision": "revision",
         "evaluator": {"commit": "commit"},
     }
-    write(tmp_path / "prediction-manifest.json", {"origin": {"kind": "acessilia"}})
+    _write_report_evidence(tmp_path, plan)
     write(
         tmp_path / "predictions/document_page_9-10.metadata.json",
         {
@@ -338,7 +360,8 @@ def test_formula_fallbacks_and_provider_limits_are_review_signals(tmp_path):
     ]
 
 
-def test_quality_report_shows_warnings_and_their_limit(tmp_path):
+@pytest.mark.parametrize("reported_seconds", [1, 0.01])
+def test_quality_report_checks_timings_and_shows_warnings(tmp_path, reported_seconds):
     plan = {
         "fixture": False,
         "cases": [{"id": "a", "prediction": "a.md"}],
@@ -347,7 +370,12 @@ def test_quality_report_shows_warnings_and_their_limit(tmp_path):
         "dataset_revision": "r",
         "evaluator": {"commit": "c"},
     }
-    write(tmp_path / "prediction-manifest.json", {"origin": {"kind": "acessilia"}})
+    _write_report_evidence(tmp_path, plan, reported_seconds=reported_seconds)
+    if reported_seconds != 1:
+        with pytest.raises(ValueError, match="timings.jsonl divergente"):
+            summarize(tmp_path, plan, tmp_path, {}, "basic")
+        assert not (tmp_path / "summary.json").exists()
+        return
     write(tmp_path / "predictions/a.metadata.json", {"technical_warnings": ["falha visual"]})
     summarize(tmp_path, plan, tmp_path, {}, "basic")
     assert read(tmp_path / "summary.json")["processing"]["status"] == "reported_warnings"

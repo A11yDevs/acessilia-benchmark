@@ -300,7 +300,10 @@ Se houver divergência ou metadados inesperados, preserve a pasta para diagnóst
 e repita a importação em uma nova rodada.
 Para previsões do Acessilia, o Benchmark confere os hashes do Markdown e dos
 metadados de cada caso com `inference.json` ao criar o manifesto, validar
-a rodada e importar as previsões. Preserve esses arquivos junto com `system.json`.
+a rodada e importar as previsões. Nessas etapas, cada linha de `timings.jsonl`
+deve corresponder ao respectivo caso em `inference.json`, na mesma ordem.
+Os relatórios de qualidade calculam os tempos a partir dos casos da inferência
+selada. Preserve os dois arquivos junto com `system.json`.
 A cada migração, o novo manifesto preserva a origem, os hashes dos manifestos
 anteriores e, para o Core, o commit, a engine e a política de cache. A primeira
 migração registra a assinatura do dataset calculada a partir do plano original

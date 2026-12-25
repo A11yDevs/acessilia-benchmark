@@ -10,7 +10,7 @@ from statistics import mean
 from urllib.parse import quote
 
 from .core import dr_selection, olmocr
-from .core.runs import run_reference_hashes
+from .core.runs import inference_evidence, run_reference_hashes
 from .core.scoring import dr_formula_scored_as_text, overall_details, unit_score
 from .io import digest, local_path, read, write
 from .services.visualization import render_evaluation_html
@@ -473,7 +473,8 @@ def quality_runtime(timings):
 
 def summarize(destination, plan, artifacts, metrics, profile, evaluation_binding=None):
     manifest_path = destination / "prediction-manifest.json"
-    origin = read(manifest_path)["origin"] if manifest_path.is_file() else {"kind": "unknown"}
+    manifest = read(manifest_path) if manifest_path.is_file() else {}
+    origin = manifest.get("origin", {"kind": "unknown"})
     aggregation = overall_details(metrics, plan["dataset"], profile, artifacts, plan["cases"])
     overall = aggregation["value"]
     summary = {
@@ -535,10 +536,11 @@ def summarize(destination, plan, artifacts, metrics, profile, evaluation_binding
     }
     if (destination / "system.json").is_file():
         summary["system"] = read(destination / "system.json")
-    timing_path = destination / "timings.jsonl"
-    timings = None
-    if timing_path.exists() and origin["kind"] == "acessilia":
-        timings = [json.loads(line) for line in timing_path.read_text().splitlines()]
+    timings = (
+        inference_evidence(destination, manifest)["cases"]
+        if origin["kind"] == "acessilia"
+        else None
+    )
     summary["processing"] = processing_assessment(
         destination,
         plan,
