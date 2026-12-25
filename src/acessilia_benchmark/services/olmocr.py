@@ -7,14 +7,14 @@ from collections import Counter
 from pathlib import Path
 
 from ..core.olmocr import CANDIDATE, read_tests
-from ..io import local_path, read, write
+from ..io import digest, local_path, read, write
 from ..processes import run_logged
 from ..reporting import processing_assessment, quality_runtime, runtime_formula_cases
 from .runtime import olmocr_python
 from .visualization import render_olmocr_html
 
 
-def stage_inputs(destination, plan, stage):
+def stage_inputs(destination, plan, stage, prediction_hashes):
     pdf_root = Path(plan["snapshot"]) / "bench_data/pdfs"
     selected = set()
     for case in plan["cases"]:
@@ -32,7 +32,7 @@ def stage_inputs(destination, plan, stage):
     existing_baselines = set()
     for path in sorted(map(Path, plan["reference_sha256"])):
         lines = []
-        for row in read_tests(path):
+        for row in read_tests(path, expected_sha256=plan["reference_sha256"][str(path)]):
             if row["pdf"] not in selected:
                 continue
             if row["id"] in tests:
@@ -49,6 +49,10 @@ def stage_inputs(destination, plan, stage):
         if test_id in tests:
             raise ValueError(f"ID de baseline Ai2 duplicado: {test_id}")
         tests[test_id] = (pdf, "baseline")
+    for case in plan["cases"]:
+        name = case["prediction"]
+        if digest(local_path(stage / CANDIDATE, name)) != prediction_hashes[name]:
+            raise ValueError(f"Previsão copiada para o Ai2 diverge do manifesto: {name}")
     return tests
 
 

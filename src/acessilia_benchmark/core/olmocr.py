@@ -1,5 +1,7 @@
 """The single-page inputs and assertion references shipped with olmOCR-Bench."""
 
+import hashlib
+import io
 import json
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
@@ -12,8 +14,16 @@ REQUIREMENTS = "evaluation/olmocr-requirements.txt"
 CANDIDATE = "acessilia"
 
 
-def read_tests(path):
-    with path.open(encoding="utf-8") as stream:
+def read_tests(path, *, expected_sha256=None):
+    if expected_sha256 is None:
+        stream = path.open(encoding="utf-8")
+    else:
+        # Parse the exact bytes checked against the plan, without reopening the file.
+        content = path.read_bytes()
+        if hashlib.sha256(content).hexdigest() != expected_sha256:
+            raise ValueError(f"Anotações Ai2 divergentes do plano: {path.name}")
+        stream = io.StringIO(content.decode("utf-8"), newline=None)
+    with stream:
         for line in stream:
             if line.strip():
                 yield json.loads(line)

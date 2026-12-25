@@ -1,4 +1,6 @@
 import json
+import shutil
+from pathlib import Path
 
 import pytest
 
@@ -49,7 +51,8 @@ def test_stage_keeps_matching_assertions_and_counts_only_generated_baselines(tmp
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("Markdown from candidate", encoding="utf-8")
     plan = {"cases": cases, "snapshot": str(snapshot), "reference_sha256": references}
-    tests = stage_inputs(destination, plan, stage)
+    hashes = {c["prediction"]: digest(destination / "predictions" / c["prediction"]) for c in cases}
+    tests = stage_inputs(destination, plan, stage, hashes)
     assert tests["tables/shared.pdf_baseline"] == ("tables/shared.pdf", "baseline")
     assert tests["native"] == ("math/shared.pdf", "second.jsonl")
     assert group_counts(tests) == {
@@ -150,3 +153,53 @@ def test_pinned_inventory_rejects_rehashed_annotations(workspace):
         verify(DATASET, spec, workspace.data)
     with pytest.raises(ValueError, match="Inventário olmOCR"):
         verify_plan_inventory(plan, spec)
+
+
+@pytest.mark.parametrize("edited", ["prediction", "annotation"])
+def test_stage_rejects_transient_source_edits(tmp_path, monkeypatch, edited):
+    bench = tmp_path / "bench_data"
+    pdf = bench / "pdfs/a.pdf"
+    pdf.parent.mkdir(parents=True)
+    pdf.write_bytes(b"PDF")
+    ref = bench / "tests.jsonl"
+    ref.write_text('{"id":"a","pdf":"a.pdf","type":"baseline"}')
+    prediction = tmp_path / "predictions/a.md"
+    prediction.parent.mkdir()
+    prediction.write_text("original")
+    plan = {
+        "snapshot": str(tmp_path),
+        "reference_sha256": {str(ref): digest(ref)},
+        "cases": [{"images": [str(pdf)], "prediction": "a.md"}],
+    }
+    hashes = {"a.md": digest(prediction)}
+    copy = shutil.copyfile
+    read_bytes = Path.read_bytes
+
+    def transient_copy(src, dst):
+        saved = src.read_bytes()
+        try:
+            src.write_bytes(b"")
+            return copy(src, dst)
+        finally:
+            src.write_bytes(saved)
+
+    def transient_read(path):
+        saved = read_bytes(path)
+        if path != ref:
+            return saved
+        try:
+            path.write_bytes(saved + b" ")
+            return read_bytes(path)
+        finally:
+            path.write_bytes(saved)
+
+    if edited == "prediction":
+        monkeypatch.setattr(shutil, "copyfile", transient_copy)
+        message = "diverge do manifesto: a.md"
+    else:
+        monkeypatch.setattr(Path, "read_bytes", transient_read)
+        message = "divergentes do plano: tests.jsonl"
+    with pytest.raises(ValueError, match=message):
+        stage_inputs(tmp_path, plan, tmp_path / "stage", hashes)
+    assert digest(prediction) == hashes["a.md"]
+    assert digest(ref) == plan["reference_sha256"][str(ref)]

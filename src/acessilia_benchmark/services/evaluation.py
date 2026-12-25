@@ -143,7 +143,8 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
                 source = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=artifacts)))
                 export_olmocr(repo, spec["commit"], source)
                 env["PYTHONPATH"] = str(source)
-                tests = olmocr.stage_inputs(destination, plan, stage)
+                olmocr.preflight(olmocr_python(workspace), artifacts, env)
+                tests = olmocr.stage_inputs(destination, plan, stage, hashes)
                 write(
                     artifacts / "config.json",
                     {"expected_tests_by_group": olmocr.group_counts(tests)},
@@ -162,8 +163,6 @@ def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
                     command += ["--save_name", "benchmark"]
             metadata["command"] = command
             write(artifacts / "execution.json", metadata)
-            if ai2:
-                olmocr.preflight(olmocr_python(workspace), artifacts, env)
             result = run_logged(
                 command, artifacts / "evaluator.log", cwd=artifacts, env=env, timeout=timeout
             )

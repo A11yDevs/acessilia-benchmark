@@ -234,6 +234,9 @@ O catálogo fixa o SHA-256 do inventário olmOCR por revisão, calculado sobre a
 linhas ordenadas de caminho, tamanho e SHA-256 de cada arquivo. A verificação
 também se aplica a planos antigos ao carregar a rodada.
 O avaliador é extraído dos blobs da revisão fixada sem filtros locais do Git.
+Antes de executar o Ai2, o Benchmark confere os hashes das cópias de Markdown
+com o manifesto de previsões. A filtragem das anotações usa os mesmos bytes
+JSONL conferidos contra o plano da rodada.
 Cada avaliação usa um cache KaTeX temporário exclusivo, descartado ao terminar.
 `smoke` usa Markdown sintético para verificar a infraestrutura.
 
