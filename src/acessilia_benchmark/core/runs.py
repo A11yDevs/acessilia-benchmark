@@ -1,6 +1,8 @@
 """Create immutable evaluation plans and validate artifacts."""
 
 import fcntl
+import hashlib
+import json
 import re
 import shutil
 import tempfile
@@ -337,7 +339,12 @@ def _check_cache(system):
         )
 
 
-def _provenance(destination, manifest):
+def dataset_identity(plan):
+    payload = json.dumps(dataset_signature(plan), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _provenance(destination, manifest, plan):
     origin = manifest["origin"]
     kind = origin["kind"]
     if kind == "imported":
@@ -354,6 +361,12 @@ def _provenance(destination, manifest):
             )
         if provenance["source"] == "acessilia":
             _check_cache(provenance)
+        # Only an original external import has no earlier plan to verify.
+        if parents and provenance.get("dataset_sha256") != dataset_identity(plan):
+            raise ValueError(
+                "Importação sem proveniência verificável do dataset. "
+                "Reimporte diretamente da rodada original."
+            )
         return provenance
     if kind != "acessilia":
         raise ValueError("Origem inválida para migração. Para autoverificação execute smoke.")
@@ -379,7 +392,7 @@ def require_isolated_core_cache(destination):
     verify_seal(path)
     manifest = read(path)
     if manifest["origin"]["kind"] != "selfcheck":
-        _provenance(destination, manifest)
+        _provenance(destination, manifest, read(destination / "plan.json"))
 
 
 def dataset_signature(plan):
@@ -467,10 +480,13 @@ def _import_predictions(destination, plan, source, label):
             if source_manifest is not None and source_manifest != candidate:
                 raise ValueError("Manifestos de origem conflitantes no caminho de importação.")
             source_manifest = candidate
-            provenance = _provenance(run, candidate)
             original = _migration_plan(run, candidate, plan)
+            provenance = _provenance(run, candidate, original)
             if candidate["origin"]["kind"] == "acessilia":
                 _check_inference(run, original, candidate, source)
+            # Derive the identity once from the sealed root plan, then carry it unchanged.
+            if not provenance["manifests"]:
+                provenance = {**provenance, "dataset_sha256": dataset_identity(original)}
             provenance = {**provenance, "manifests": [*provenance["manifests"], digest(manifest)]}
         elif any(
             (run / marker).exists()

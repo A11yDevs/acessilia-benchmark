@@ -9,6 +9,7 @@ import pytest
 
 from acessilia_benchmark.core.runs import (
     ISOLATED_CORE_CACHE,
+    dataset_identity,
     evaluation_binding,
     freeze_predictions,
     import_predictions,
@@ -658,6 +659,7 @@ def test_chained_import_keeps_core_evidence(workspace, dataset_factory):
             "cache": ISOLATED_CORE_CACHE,
             "commit": "abc",
             "manifests": hashes,
+            "dataset_sha256": dataset_identity(read(workspace.run_dir("root") / "plan.json")),
         }
         parent = dst
 
@@ -892,4 +894,30 @@ def test_validate_and_migrate_reject_resealed_inconsistent_evidence(
     dst, _ = prepare(workspace, "omnidocbench", "new", workspace.data, 0, 42)
     with pytest.raises(ValueError, match="divergente|outro plano"):
         import_predictions(workspace, "new", src / "predictions", "migration")
+    assert not (dst / "predictions").exists()
+
+
+@pytest.mark.parametrize("core", [False, True])
+@pytest.mark.parametrize("change", ["legacy", "other_revision"])
+def test_chain_requires_original_dataset_identity(workspace, dataset_factory, core, change):
+    dataset_factory()
+    if core:
+        evaluated(workspace, "root", system={"engine": "pipeline", "cache": ISOLATED_CORE_CACHE})
+    else:
+        imported(workspace, "root")
+    mid, plan = prepare(workspace, "omnidocbench", "mid", workspace.data, 0, 42)
+    import_predictions(workspace, "mid", workspace.run_dir("root") / "predictions", "migration")
+    origin = read(mid / "prediction-manifest.json")["origin"]
+    if change == "legacy":
+        del origin["provenance"]["dataset_sha256"]
+    else:
+        origin["provenance"]["dataset_sha256"] = dataset_identity(
+            dict(plan, dataset_revision="old")
+        )
+    freeze_predictions(mid, plan, origin)
+    with pytest.raises(ValueError, match="proveniência verificável do dataset"):
+        comparison.require_isolated_core_cache(mid)
+    dst, _ = prepare(workspace, "omnidocbench", "new", workspace.data, 0, 42)
+    with pytest.raises(ValueError, match="proveniência verificável do dataset"):
+        import_predictions(workspace, "new", mid / "predictions", "migration")
     assert not (dst / "predictions").exists()

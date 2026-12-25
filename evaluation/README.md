@@ -293,7 +293,11 @@ Para previsões do Acessilia, o Benchmark confere os hashes do Markdown e dos
 metadados de cada caso com `inference.json` ao criar o manifesto, validar
 a rodada e importar as previsões. Preserve esses arquivos junto com `system.json`.
 A cada migração, o novo manifesto preserva a origem, os hashes dos manifestos
-anteriores e, para o Core, o commit, a engine e a política de cache. Importações
+anteriores e, para o Core, o commit, a engine e a política de cache. A primeira
+migração registra a assinatura do dataset calculada a partir do plano original
+selado. Cada nova migração e comparação de qualidade confere essa assinatura.
+Se uma rodada intermediária não tiver a assinatura, reimporte diretamente da
+inferência original ou da primeira importação de Markdown externo. Importações
 antigas sem proveniência verificável não podem ser reimportadas nem comparadas
 por qualidade. Volte à origem confiável ou repita a inferência. Previsões de
 autoverificação não podem ser migradas. Execute `smoke` novamente.
