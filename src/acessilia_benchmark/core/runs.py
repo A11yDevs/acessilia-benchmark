@@ -254,7 +254,7 @@ def _check_inference(destination, plan, manifest, folder):
         raise ValueError("Metadados divergentes da inferência.")
 
 
-def freeze_predictions(destination, plan, origin):
+def freeze_predictions(destination, plan, origin, *, expected_hashes=None):
     hashes = prediction_hashes(destination / "predictions", plan)
     evidence = {
         name: digest(destination / name)
@@ -262,6 +262,8 @@ def freeze_predictions(destination, plan, origin):
         if (destination / name).is_file()
     }
     metadata = _metadata_hashes(destination / "predictions")
+    if expected_hashes is not None and (hashes != expected_hashes or metadata):
+        raise ValueError("Previsões alteradas durante a publicação da importação.")
     manifest = {
         "schema_version": 1,
         "plan_sha256": digest(destination / "plan.json"),
@@ -518,5 +520,8 @@ def _import_predictions(destination, plan, source, label):
                 raise ValueError("Previsão alterada durante a importação.")
         stage.rename(output)
     freeze_predictions(
-        destination, plan, {"kind": "imported", "label": label, "provenance": provenance}
+        destination,
+        plan,
+        {"kind": "imported", "label": label, "provenance": provenance},
+        expected_hashes=hashes,
     )

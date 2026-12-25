@@ -808,9 +808,9 @@ def test_only_one_prediction_writer_per_run(workspace, dataset_factory, monkeypa
         )
         original = getattr(obj, attr)
 
-        def paused_write(*args):
+        def paused_write(*args, **kwargs):
             pause()
-            return original(*args)
+            return original(*args, **kwargs)
 
         monkeypatch.setattr(obj, attr, paused_write)
     first, second = (predict, migrate) if writer == "predict" else (migrate, predict)
@@ -921,3 +921,28 @@ def test_chain_requires_original_dataset_identity(workspace, dataset_factory, co
     with pytest.raises(ValueError, match="proveniência verificável do dataset"):
         import_predictions(workspace, "new", mid / "predictions", "migration")
     assert not (dst / "predictions").exists()
+
+
+@pytest.mark.parametrize("metadata", [False, True])
+def test_import_rechecks_published_files_before_sealing(
+    workspace, dataset_factory, monkeypatch, metadata
+):
+    dataset_factory()
+    evaluated(workspace, "root", system={"engine": "pipeline", "cache": ISOLATED_CORE_CACHE})
+    dst, plan = prepare(workspace, "omnidocbench", "new", workspace.data, 0, 42)
+    rename = Path.rename
+
+    def edit_after_publish(path, target):
+        result = rename(path, target)
+        if result == dst / "predictions":
+            file = result / plan["cases"][0]["prediction"]
+            if metadata:
+                file = file.with_suffix(".metadata.json")
+            file.write_text("changed")
+        return result
+
+    monkeypatch.setattr(Path, "rename", edit_after_publish)
+    with pytest.raises(ValueError, match="alteradas durante a publicação"):
+        import_predictions(workspace, "new", workspace.run_dir("root") / "predictions", "migration")
+    assert not (dst / "prediction-manifest.json").exists()
+    assert not (dst / "prediction-manifest.json.sha256").exists()

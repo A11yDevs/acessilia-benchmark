@@ -288,7 +288,10 @@ de links simbólicos, mesmo após renomeação. Se encontrar uma rodada, exige o
 original selado e o `plan.json` vinculado a ele. Os planos devem concordar
 quanto ao dataset, à revisão, à seleção, ao mapeamento dos casos e aos hashes
 das entradas e referências. O ambiente do avaliador pode mudar na reavaliação.
-Os caminhos e hashes dos arquivos Markdown também são conferidos antes da cópia.
+O importador confere os caminhos e hashes dos arquivos Markdown antes da cópia
+e compara os arquivos publicados com a origem antes de selar o manifesto.
+Se houver divergência ou metadados inesperados, preserve a pasta para diagnóstico
+e repita a importação em uma nova rodada.
 Para previsões do Acessilia, o Benchmark confere os hashes do Markdown e dos
 metadados de cada caso com `inference.json` ao criar o manifesto, validar
 a rodada e importar as previsões. Preserve esses arquivos junto com `system.json`.
