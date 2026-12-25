@@ -23,7 +23,9 @@ def stage_inputs(destination, plan, stage, prediction_hashes):
         selected.add(relative)
         pdf = local_path(stage / "pdfs", relative)
         pdf.parent.mkdir(parents=True, exist_ok=True)
-        pdf.symlink_to(source)
+        shutil.copyfile(source, pdf)
+        if digest(pdf) != plan["input_sha256"][str(source)]:
+            raise ValueError(f"PDF copiado para o Ai2 diverge do plano: {relative}")
         prediction = local_path(stage / CANDIDATE, case["prediction"])
         prediction.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(local_path(destination / "predictions", case["prediction"]), prediction)

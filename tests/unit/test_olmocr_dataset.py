@@ -51,8 +51,16 @@ def test_stage_keeps_matching_assertions_and_counts_only_generated_baselines(tmp
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("Markdown from candidate", encoding="utf-8")
     plan = {"cases": cases, "snapshot": str(snapshot), "reference_sha256": references}
+    plan["input_sha256"] = {path: digest(Path(path)) for c in cases for path in c["images"]}
     hashes = {c["prediction"]: digest(destination / "predictions" / c["prediction"]) for c in cases}
     tests = stage_inputs(destination, plan, stage, hashes)
+    original = bench / "pdfs/math/shared.pdf"
+    staged = stage / "pdfs/math/shared.pdf"
+    saved = original.read_bytes()
+    original.write_bytes(b"transient change")
+    assert not staged.is_symlink()
+    assert staged.read_bytes() == saved
+    original.write_bytes(saved)
     assert tests["tables/shared.pdf_baseline"] == ("tables/shared.pdf", "baseline")
     assert tests["native"] == ("math/shared.pdf", "second.jsonl")
     assert group_counts(tests) == {
@@ -155,7 +163,7 @@ def test_pinned_inventory_rejects_rehashed_annotations(workspace):
         verify_plan_inventory(plan, spec)
 
 
-@pytest.mark.parametrize("edited", ["prediction", "annotation"])
+@pytest.mark.parametrize("edited", ["prediction", "annotation", "pdf"])
 def test_stage_rejects_transient_source_edits(tmp_path, monkeypatch, edited):
     bench = tmp_path / "bench_data"
     pdf = bench / "pdfs/a.pdf"
@@ -168,6 +176,7 @@ def test_stage_rejects_transient_source_edits(tmp_path, monkeypatch, edited):
     prediction.write_text("original")
     plan = {
         "snapshot": str(tmp_path),
+        "input_sha256": {str(pdf): digest(pdf)},
         "reference_sha256": {str(ref): digest(ref)},
         "cases": [{"images": [str(pdf)], "prediction": "a.md"}],
     }
@@ -176,6 +185,8 @@ def test_stage_rejects_transient_source_edits(tmp_path, monkeypatch, edited):
     read_bytes = Path.read_bytes
 
     def transient_copy(src, dst):
+        if src != (pdf if edited == "pdf" else prediction):
+            return copy(src, dst)
         saved = src.read_bytes()
         try:
             src.write_bytes(b"")
@@ -193,13 +204,14 @@ def test_stage_rejects_transient_source_edits(tmp_path, monkeypatch, edited):
         finally:
             path.write_bytes(saved)
 
-    if edited == "prediction":
+    if edited in ("prediction", "pdf"):
         monkeypatch.setattr(shutil, "copyfile", transient_copy)
-        message = "diverge do manifesto: a.md"
+        message = "diverge do plano: a.pdf" if edited == "pdf" else "diverge do manifesto: a.md"
     else:
         monkeypatch.setattr(Path, "read_bytes", transient_read)
         message = "divergentes do plano: tests.jsonl"
     with pytest.raises(ValueError, match=message):
         stage_inputs(tmp_path, plan, tmp_path / "stage", hashes)
+    assert digest(pdf) == plan["input_sha256"][str(pdf)]
     assert digest(prediction) == hashes["a.md"]
     assert digest(ref) == plan["reference_sha256"][str(ref)]
