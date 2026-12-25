@@ -8,6 +8,7 @@ from pathlib import PurePosixPath
 from ..core.olmocr import DATASET as OLMOCR_DATASET
 from ..core.runs import (
     ISOLATED_CORE_CACHE,
+    dataset_signature,
     evaluation_binding,
     load_plan,
     require_isolated_core_cache,
@@ -99,39 +100,10 @@ def _load(workspace, name, profile):
 
 
 def _signature(plan, profile="full"):
-    # Paths and run timestamps differ; content and exact case grouping must agree.
-    reference_hashes = plan["reference_sha256"]
-
-    def case_references(case, index):
-        return (
-            case.get("reference_index", index if plan["dataset"] == "omnidocbench" else None),
-            tuple(
-                reference_hashes.get(str(path), f"missing:{path}")
-                for path in case.get("references", [])
-            ),
-        )
-
     return {
-        "dataset": plan["dataset"],
-        "revision": plan["dataset_revision"],
-        "fixture": plan["fixture"],
-        "unit": "page" if single_page(plan["dataset"]) else "window",
-        "window_size": plan["window_size"],
-        "selection": plan.get("selection"),
+        **dataset_signature(plan),
         "evaluator": plan["evaluator"],
         "lock": None if profile == "runtime" else plan["environment_lock_sha256"],
-        "cases": sorted(
-            (
-                case["id"],
-                case["prediction"],
-                tuple(plan["input_sha256"][p] for p in case["images"]),
-                case.get("document_id"),
-                (case.get("selection_group") or {}).get("category"),
-                case_references(case, index),
-            )
-            for index, case in enumerate(plan["cases"])
-        ),
-        "references": sorted(reference_hashes.values()),
     }
 
 

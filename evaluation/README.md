@@ -281,7 +281,10 @@ uv run acessilia-benchmark import-predictions --run base-reavaliada \
 
 O importador procura evidências de rodada junto à pasta informada e ao destino
 de links simbólicos, mesmo após renomeação. Se encontrar uma rodada, exige o manifesto
-original selado e confere os caminhos e hashes antes de concluir a cópia.
+original selado e o `plan.json` vinculado a ele. Os planos devem concordar
+quanto ao dataset, à revisão, à seleção, ao mapeamento dos casos e aos hashes
+das entradas e referências. O ambiente do avaliador pode mudar na reavaliação.
+Os caminhos e hashes dos arquivos Markdown também são conferidos antes da cópia.
 A cada migração, o novo manifesto preserva a origem, os hashes dos manifestos
 anteriores e, para o Core, o commit, a engine e a política de cache. Importações
 antigas sem proveniência verificável não podem ser reimportadas nem comparadas

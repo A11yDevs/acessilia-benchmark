@@ -343,6 +343,58 @@ def require_isolated_core_cache(destination):
         _provenance(destination, manifest)
 
 
+def dataset_signature(plan):
+    # Paths and run timestamps differ; content and exact case grouping must agree.
+    reference_hashes = plan["reference_sha256"]
+
+    def case_references(case, index):
+        return (
+            case.get("reference_index", index if plan["dataset"] == "omnidocbench" else None),
+            tuple(
+                reference_hashes.get(str(path), f"missing:{path}")
+                for path in case.get("references", [])
+            ),
+        )
+
+    return {
+        "dataset": plan["dataset"],
+        "revision": plan["dataset_revision"],
+        "fixture": plan["fixture"],
+        "unit": "page" if single_page(plan["dataset"]) else "window",
+        "window_size": plan["window_size"],
+        "selection": plan.get("selection"),
+        "cases": sorted(
+            (
+                case["id"],
+                case["prediction"],
+                tuple(plan["input_sha256"][p] for p in case["images"]),
+                case.get("document_id"),
+                (case.get("selection_group") or {}).get("category"),
+                case_references(case, index),
+            )
+            for index, case in enumerate(plan["cases"])
+        ),
+        "references": sorted(reference_hashes.values()),
+    }
+
+
+def _migration_plan(run, manifest, destination_plan):
+    path = run / "plan.json"
+    if not path.is_file():
+        raise ValueError("Plano original ausente. Preserve a rodada de origem completa.")
+    verify_seal(path)
+    if manifest.get("plan_sha256") != digest(path):
+        raise ValueError("Manifesto de previsões não pertence ao plano original.")
+    original = read(path)
+    if original.get("schema_version") != destination_plan["schema_version"]:
+        raise ValueError("Versão incompatível do plano original.")
+    if dataset_signature(original) != dataset_signature(destination_plan):
+        raise ValueError(
+            "Planos incompatíveis: dataset, revisão, casos, entradas ou referências diferem."
+        )
+    return original
+
+
 def import_predictions(workspace, name, source, label):
     destination, plan = load_plan(workspace, name)
     if plan["fixture"]:
@@ -361,6 +413,7 @@ def import_predictions(workspace, name, source, label):
                 raise ValueError("Manifestos de origem conflitantes no caminho de importação.")
             source_manifest = candidate
             provenance = _provenance(run, candidate)
+            _migration_plan(run, candidate, plan)
             provenance = {**provenance, "manifests": [*provenance["manifests"], digest(manifest)]}
         elif any(
             (run / marker).exists()

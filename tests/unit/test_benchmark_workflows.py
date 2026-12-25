@@ -726,3 +726,35 @@ def test_import_refuses_conflicting_manifests_across_symlink(workspace, dataset_
     with pytest.raises(ValueError, match="Manifestos de origem conflitantes"):
         import_predictions(workspace, "new", alias, "migration")
     assert not (dst / "predictions").exists()
+
+
+@pytest.mark.parametrize(
+    "change", ["dataset", "revision", "input", "reference", "case", "binding", "missing"]
+)
+def test_migration_requires_matching_sealed_source_plan(workspace, dataset_factory, change):
+    dataset_factory()
+    src, plan = imported(workspace, "old")
+    dst, _ = prepare(workspace, "omnidocbench", "new", workspace.data, 0, 42)
+    if change == "dataset":
+        plan["dataset"] = "drdocbench-dev"
+    elif change == "revision":
+        plan["dataset_revision"] = "previous"
+    elif change == "input":
+        plan["input_sha256"][plan["cases"][0]["images"][0]] = "0" * 64
+    elif change == "reference":
+        plan["reference_sha256"][str(src / "ground-truth.json")] = "0" * 64
+    elif change == "case":
+        a, b = plan["cases"][:2]
+        a["prediction"], b["prediction"] = b["prediction"], a["prediction"]
+    elif change == "binding":
+        plan["seed"] += 1
+    if change == "missing":
+        (src / "plan.json").unlink()
+    else:
+        write(src / "plan.json", plan)
+        seal(src / "plan.json")
+        if change != "binding":
+            freeze_predictions(src, plan, read(src / "prediction-manifest.json")["origin"])
+    with pytest.raises(ValueError, match="Planos incompatíveis|plano original|Plano original"):
+        import_predictions(workspace, "new", src / "predictions", "migration")
+    assert not (dst / "predictions").exists()
