@@ -40,6 +40,27 @@
       "expected_bytes": 1488543603,
       "usage": "Dataset apenas para pesquisa; uso comercial excluído pelo aviso oficial. Apache-2.0 do código não se estende automaticamente aos documentos."
     },
+    "olmocr-bench": {
+      "repo_id": "allenai/olmOCR-bench",
+      "revision": "54a96a6fb6a2bd3b297e59869491db4d3625b711",
+      "split": "benchmark",
+      "source": "https://huggingface.co/datasets/allenai/olmOCR-bench",
+      "evaluator": {
+        "url": "https://github.com/allenai/olmocr.git",
+        "directory": "olmocr-v0.4.0",
+        "commit": "a426f0c46210188d8df9660631e0dfc7c0d32094",
+        "entrypoint": "olmocr.bench.benchmark"
+      },
+      "allow_patterns": [
+        "README.md",
+        "bench_data/*.jsonl",
+        "bench_data/pdfs/**.pdf"
+      ],
+      "inventory_sha256": "451e87565859e547a9f0cfd13d06670db9e8473c43cec45c3681789216fa8382",
+      "expected_files": 1411,
+      "expected_bytes": 356867452,
+      "usage": "Dataset público da Ai2, licenciado em ODC-BY-1.0 com atribuição. Uso pretendido: pesquisa e educação. Confira também os direitos dos documentos de terceiros."
+    },
     "drdocbench-test": {
       "repo_id": "2077AIDataFoundation/DrDocBench",
       "revision": "7a2bc3882dff68e883fb55d10d4df22865ce2b07",

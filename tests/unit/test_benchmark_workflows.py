@@ -8,7 +8,10 @@ from pathlib import Path
 import pytest
 
 from acessilia_benchmark.core.runs import (
+    ISOLATED_CORE_CACHE,
+    dataset_identity,
     evaluation_binding,
+    freeze_predictions,
     import_predictions,
     prepare,
     validate_predictions,
@@ -43,8 +46,28 @@ def evaluated(
     document_metrics=None,
     source_hashes=None,
     dataset="omnidocbench",
+    system=None,
 ):
     destination, plan = imported(workspace, name, dataset=dataset, limit=limit)
+    if system is not None:
+        write(destination / "system.json", system)
+        evidence = {
+            "status": "ok",
+            "system_sha256": digest(destination / "system.json"),
+            "plan_sha256": digest(destination / "plan.json"),
+            "cases": [
+                {
+                    "id": case["id"],
+                    "status": "ok",
+                    "prediction_sha256": digest(destination / "predictions" / case["prediction"]),
+                    "metadata_sha256": None,
+                }
+                for case in plan["cases"]
+            ],
+        }
+        write(destination / "inference.json", evidence)
+        seal(destination / "inference.json")
+        freeze_predictions(destination, plan, {"kind": "acessilia"})
     artifacts = destination / "basic"
     binding = evaluation_binding(destination, plan, "basic", source_hashes=source_hashes)
     summary = {
@@ -500,3 +523,503 @@ def test_structure_rejects_two_page_input_before_provider_calls(workspace, datas
         inference.predict(
             workspace, "two", workspace.root, None, engine="structure", provider="docling"
         )
+
+
+@pytest.mark.parametrize("legacy", [("base",), ("candidate",), ("base", "candidate")])
+def test_quality_rejects_legacy_inference_cache(workspace, dataset_factory, legacy):
+    dataset_factory()
+    for name in ("base", "candidate"):
+        policy = (
+            "isolated Core storage; external provider caches follow server configuration"
+            if name in legacy
+            else ISOLATED_CORE_CACHE
+        )
+        evaluated(workspace, name, system={"engine": "pipeline", "cache": policy})
+    with pytest.raises(ValueError, match="cache do Core.*nova inferência"):
+        comparison.compare(workspace, "base", "candidate", "basic")
+    prepare(workspace, "omnidocbench", "replay", workspace.data, 0, 42)
+    with pytest.raises(ValueError, match="nova inferência"):
+        import_predictions(workspace, "replay", workspace.run_dir(legacy[0]) / "predictions", "old")
+
+
+def test_quality_accepts_isolated_pipeline_and_structure(workspace, dataset_factory):
+    dataset_factory()
+    evaluated(workspace, "base", system={"engine": "pipeline", "cache": ISOLATED_CORE_CACHE})
+    evaluated(workspace, "candidate", system={"engine": "structure"})
+    assert comparison.compare(workspace, "base", "candidate", "basic")["verdict"] == "no_regression"
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "plan.json",
+        "inference.json",
+        "system.json",
+        "timings.jsonl",
+        "prediction-manifest.json.sha256",
+        None,
+    ],
+)
+def test_import_requires_manifest_only_for_recognizable_runs(workspace, dataset_factory, marker):
+    dataset_factory()
+    dst, plan = prepare(workspace, "omnidocbench", "replay", workspace.data, 0, 42)
+    src = workspace.root / "old" / "predictions"
+    for case in plan["cases"]:
+        path = src / case["prediction"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("external")
+    if marker:
+        (src.parent / marker).touch()
+        with pytest.raises(ValueError, match="prediction-manifest.json"):
+            import_predictions(workspace, "replay", src, "old")
+        assert not (dst / "predictions").exists()
+    else:
+        import_predictions(workspace, "replay", src, "external")
+        validate_predictions(dst, plan)
+
+
+@pytest.mark.parametrize("change", ["before", "during", None])
+def test_migration_preserves_sealed_predictions(workspace, dataset_factory, monkeypatch, change):
+    import shutil
+
+    dataset_factory()
+    original, plan = imported(workspace, "old")
+    dst, _ = prepare(workspace, "omnidocbench", "new", workspace.data, 0, 42)
+    src = original / "predictions"
+    if change == "before":
+        (src / plan["cases"][0]["prediction"]).write_text("changed")
+    if change == "during":
+        copy = shutil.copyfile
+
+        def changed_copy(source, target):
+            copy(source, target)
+            target.write_text("changed")
+
+        monkeypatch.setattr(shutil, "copyfile", changed_copy)
+    if change:
+        with pytest.raises(ValueError, match="manifesto original|durante a importação"):
+            import_predictions(workspace, "new", src, "migration")
+        assert not (dst / "predictions").exists()
+        assert not (dst / "prediction-manifest.json").exists()
+    else:
+        import_predictions(workspace, "new", src, "migration")
+        assert (
+            validate_predictions(dst, plan) == read(original / "prediction-manifest.json")["files"]
+        )
+
+
+@pytest.mark.parametrize(
+    "engine,cache,warn",
+    [
+        ("pipeline", "isolated Core storage", True),
+        ("pipeline", None, True),
+        (None, None, True),
+        ("pipeline", ISOLATED_CORE_CACHE, False),
+        ("structure", None, True),
+    ],
+)
+def test_runtime_cache_warning(workspace, partial, engine, cache, warn):
+    import shutil
+
+    destination, plan, _ = partial
+    other = workspace.run_dir("other")
+    shutil.copytree(destination, other)
+    write(other / "system.json", {"engine": engine, "cache": cache})
+    evidence = read(other / "inference.json")
+    evidence["system_sha256"] = digest(other / "system.json")
+    write(other / "inference.json", evidence)
+    seal(other / "inference.json")
+    inference.summarize_runtime(other, plan)
+    html = workspace.root / "result.html"
+    result = comparison.compare(workspace, "recover", "other", "runtime", html_output=html)
+    assert result["verdict"] == "runtime_only"
+    assert set(result["cache_warnings"]) == ({"candidate"} if warn else set())
+    assert ("Cache do Core legado" in html.read_text()) is (warn and engine != "structure")
+    if warn:
+        assert result["processing_review"] is True
+
+
+def test_chained_import_keeps_core_evidence(workspace, dataset_factory):
+    dataset_factory()
+    evaluated(
+        workspace,
+        "root",
+        system={"engine": "pipeline", "cache": ISOLATED_CORE_CACHE, "commit": "abc"},
+    )
+    parent = workspace.run_dir("root")
+    hashes = []
+    for name in ("one", "two"):
+        hashes.append(digest(parent / "prediction-manifest.json"))
+        dst, _ = prepare(workspace, "omnidocbench", name, workspace.data, 0, 42)
+        import_predictions(workspace, name, parent / "predictions", name)
+        comparison.require_isolated_core_cache(dst)
+        assert read(dst / "prediction-manifest.json")["origin"]["provenance"] == {
+            "source": "acessilia",
+            "engine": "pipeline",
+            "cache": ISOLATED_CORE_CACHE,
+            "commit": "abc",
+            "manifests": hashes,
+            "dataset_sha256": dataset_identity(read(workspace.run_dir("root") / "plan.json")),
+        }
+        parent = dst
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        {"kind": "imported", "label": "legacy"},
+        {
+            "kind": "imported",
+            "provenance": {
+                "source": "acessilia",
+                "engine": "pipeline",
+                "cache": "legacy",
+                "manifests": ["a" * 64],
+            },
+        },
+        {"kind": "selfcheck", "label": "synthetic"},
+    ],
+)
+def test_migration_rejects_unverified_and_synthetic_origins(workspace, dataset_factory, origin):
+    dataset_factory()
+    src, plan = imported(workspace, "old")
+    freeze_predictions(src, plan, origin)
+    dst, _ = prepare(workspace, "omnidocbench", "new", workspace.data, 0, 42)
+    with pytest.raises(ValueError, match="proveniência|cache do Core|smoke"):
+        import_predictions(workspace, "new", src / "predictions", "migration")
+    assert not (dst / "predictions").exists()
+    if origin["kind"] == "imported":
+        with pytest.raises(ValueError, match="proveniência|cache do Core"):
+            comparison.require_isolated_core_cache(src)
+
+
+@pytest.mark.parametrize("layout", ["renamed", "outgoing", "incoming"])
+@pytest.mark.parametrize("kind", ["selfcheck", "legacy", "valid"])
+def test_import_checks_both_parents_regardless_of_folder_name(
+    workspace, dataset_factory, layout, kind
+):
+    dataset_factory()
+    if kind == "legacy":
+        src = evaluated(
+            workspace, "original", system={"engine": "pipeline", "cache": "legacy"}
+        ).parent
+    else:
+        src, plan = imported(workspace, "original")
+        if kind == "selfcheck":
+            freeze_predictions(src, plan, {"kind": "selfcheck"})
+    folder = src / "predictions"
+    if layout == "renamed":
+        folder = folder.rename(src / "markdown")
+    elif layout == "outgoing":
+        target = folder.rename(workspace.root / "storage")
+        folder.symlink_to(target, target_is_directory=True)
+    else:
+        link = workspace.root / "alias"
+        link.symlink_to(folder, target_is_directory=True)
+        folder = link
+    dst, _ = prepare(workspace, "omnidocbench", "new", workspace.data, 0, 42)
+    if kind == "valid":
+        import_predictions(workspace, "new", folder, "migration")
+        assert read(dst / "prediction-manifest.json")["origin"]["provenance"]["manifests"] == [
+            digest(src / "prediction-manifest.json")
+        ]
+    else:
+        with pytest.raises(ValueError, match="smoke|cache do Core"):
+            import_predictions(workspace, "new", folder, "migration")
+        assert not (dst / "predictions").exists()
+
+
+def test_import_refuses_conflicting_manifests_across_symlink(workspace, dataset_factory):
+    dataset_factory()
+    first, _ = imported(workspace, "first")
+    second, _ = imported(workspace, "second")
+    alias = first / "alias"
+    alias.symlink_to(second / "predictions", target_is_directory=True)
+    dst, _ = prepare(workspace, "omnidocbench", "new", workspace.data, 0, 42)
+    with pytest.raises(ValueError, match="Manifestos de origem conflitantes"):
+        import_predictions(workspace, "new", alias, "migration")
+    assert not (dst / "predictions").exists()
+
+
+@pytest.mark.parametrize(
+    "change", ["dataset", "revision", "input", "reference", "case", "binding", "missing"]
+)
+def test_migration_requires_matching_sealed_source_plan(workspace, dataset_factory, change):
+    dataset_factory()
+    src, plan = imported(workspace, "old")
+    dst, _ = prepare(workspace, "omnidocbench", "new", workspace.data, 0, 42)
+    if change == "dataset":
+        plan["dataset"] = "drdocbench-dev"
+    elif change == "revision":
+        plan["dataset_revision"] = "previous"
+    elif change == "input":
+        plan["input_sha256"][plan["cases"][0]["images"][0]] = "0" * 64
+    elif change == "reference":
+        plan["reference_sha256"][str(src / "ground-truth.json")] = "0" * 64
+    elif change == "case":
+        a, b = plan["cases"][:2]
+        a["prediction"], b["prediction"] = b["prediction"], a["prediction"]
+    elif change == "binding":
+        plan["seed"] += 1
+    if change == "missing":
+        (src / "plan.json").unlink()
+    else:
+        write(src / "plan.json", plan)
+        seal(src / "plan.json")
+        if change != "binding":
+            freeze_predictions(src, plan, read(src / "prediction-manifest.json")["origin"])
+    with pytest.raises(ValueError, match="Planos incompatíveis|plano original|Plano original"):
+        import_predictions(workspace, "new", src / "predictions", "migration")
+    assert not (dst / "predictions").exists()
+
+
+@pytest.mark.parametrize("writer", ["predict", "import", "manifest"])
+def test_only_one_prediction_writer_per_run(workspace, dataset_factory, monkeypatch, writer):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from acessilia_benchmark.core import runs
+
+    dataset_factory()
+    dst, plan = prepare(workspace, "omnidocbench", "target", workspace.data, 1, 42)
+    source = workspace.root / "external"
+    source.mkdir()
+    filename = plan["cases"][0]["prediction"]
+    (source / filename).write_text("external")
+    started, release = Event(), Event()
+
+    def pause():
+        started.set()
+        assert release.wait(10)
+
+    def predict():
+        inference.predict(workspace, "target", workspace.root, None)
+
+    def migrate():
+        import_predictions(workspace, "target", source, "migration")
+
+    def paused_predict(*args):
+        pause()
+
+    monkeypatch.setattr(inference, "_predict", paused_predict)
+    if writer != "predict":
+        obj, attr = (
+            (runs.shutil, "copyfile") if writer == "import" else (runs, "freeze_predictions")
+        )
+        original = getattr(obj, attr)
+
+        def paused_write(*args, **kwargs):
+            pause()
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(obj, attr, paused_write)
+    first, second = (predict, migrate) if writer == "predict" else (migrate, predict)
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(first)
+        try:
+            assert started.wait(10)
+            with pytest.raises(ValueError, match="Outra inferência ou importação"):
+                second()
+        finally:
+            release.set()
+        future.result()
+    if writer == "predict":
+        migrate()
+    assert (dst / "predictions" / filename).read_text() == "external"
+    validate_predictions(dst, plan)
+
+
+@pytest.mark.parametrize("change", ["markdown", "metadata", "added", "missing"])
+def test_freeze_detects_case_changes_before_last_prediction(
+    workspace, partial, monkeypatch, change
+):
+    _, _, calls = partial
+    dst, plan = prepare(workspace, "omnidocbench", "concurrent-edit", workspace.data, 2, 42)
+    first = dst / "predictions" / plan["cases"][0]["prediction"]
+    meta = first.with_suffix(".metadata.json")
+    generate = inference.run_logged
+
+    def edit(command, log, **kwargs):
+        result = generate(command, log, **kwargs)
+        if len(calls) == 3:
+            if change in ("metadata", "missing"):
+                write(meta, {"original": True})
+        elif change == "markdown":
+            first.write_text("changed after checkpoint")
+        elif change == "missing":
+            meta.unlink()
+        else:
+            write(meta, {"original": False})
+        return result
+
+    monkeypatch.setattr(inference, "run_logged", edit)
+    with pytest.raises(ValueError, match="Previsão divergente|Metadados de inferência"):
+        inference.predict(workspace, "concurrent-edit", workspace.root, None)
+    # The runtime report can reject metadata first. Check the seal independently.
+    with pytest.raises(ValueError, match="divergente"):
+        freeze_predictions(dst, plan, {"kind": "acessilia"})
+    assert not (dst / "prediction-manifest.json").exists()
+
+
+@pytest.mark.parametrize("change", ["markdown", "metadata", "plan"])
+def test_validate_and_migrate_reject_resealed_inconsistent_evidence(
+    workspace, dataset_factory, change
+):
+    dataset_factory()
+    src = evaluated(
+        workspace, "old", system={"engine": "pipeline", "cache": ISOLATED_CORE_CACHE}
+    ).parent
+    plan = read(src / "plan.json")
+    path = src / "prediction-manifest.json"
+    manifest = read(path)
+    filename = plan["cases"][0]["prediction"]
+    if change == "plan":
+        evidence = read(src / "inference.json")
+        evidence["plan_sha256"] = "0" * 64
+        write(src / "inference.json", evidence)
+        seal(src / "inference.json")
+        manifest["evidence"]["inference.json"] = digest(src / "inference.json")
+    else:
+        key = "files"
+        if change == "metadata":
+            key = "metadata"
+            filename = Path(filename).with_suffix(".metadata.json").as_posix()
+        target = src / "predictions" / filename
+        target.write_text("changed")
+        manifest[key][filename] = digest(target)
+    write(path, manifest)
+    seal(path)
+    with pytest.raises(ValueError, match="divergente|outro plano"):
+        validate_predictions(src, plan)
+    dst, _ = prepare(workspace, "omnidocbench", "new", workspace.data, 0, 42)
+    with pytest.raises(ValueError, match="divergente|outro plano"):
+        import_predictions(workspace, "new", src / "predictions", "migration")
+    assert not (dst / "predictions").exists()
+
+
+@pytest.mark.parametrize("core", [False, True])
+@pytest.mark.parametrize("change", ["legacy", "other_revision"])
+def test_chain_requires_original_dataset_identity(workspace, dataset_factory, core, change):
+    dataset_factory()
+    if core:
+        evaluated(workspace, "root", system={"engine": "pipeline", "cache": ISOLATED_CORE_CACHE})
+    else:
+        imported(workspace, "root")
+    mid, plan = prepare(workspace, "omnidocbench", "mid", workspace.data, 0, 42)
+    import_predictions(workspace, "mid", workspace.run_dir("root") / "predictions", "migration")
+    origin = read(mid / "prediction-manifest.json")["origin"]
+    if change == "legacy":
+        del origin["provenance"]["dataset_sha256"]
+    else:
+        origin["provenance"]["dataset_sha256"] = dataset_identity(
+            dict(plan, dataset_revision="old")
+        )
+    freeze_predictions(mid, plan, origin)
+    with pytest.raises(ValueError, match="proveniência verificável do dataset"):
+        comparison.require_isolated_core_cache(mid)
+    dst, _ = prepare(workspace, "omnidocbench", "new", workspace.data, 0, 42)
+    with pytest.raises(ValueError, match="proveniência verificável do dataset"):
+        import_predictions(workspace, "new", mid / "predictions", "migration")
+    assert not (dst / "predictions").exists()
+
+
+@pytest.mark.parametrize("metadata", [False, True])
+def test_import_rechecks_published_files_before_sealing(
+    workspace, dataset_factory, monkeypatch, metadata
+):
+    dataset_factory()
+    evaluated(workspace, "root", system={"engine": "pipeline", "cache": ISOLATED_CORE_CACHE})
+    dst, plan = prepare(workspace, "omnidocbench", "new", workspace.data, 0, 42)
+    rename = Path.rename
+
+    def edit_after_publish(path, target):
+        result = rename(path, target)
+        if result == dst / "predictions":
+            file = result / plan["cases"][0]["prediction"]
+            if metadata:
+                file = file.with_suffix(".metadata.json")
+            file.write_text("changed")
+        return result
+
+    monkeypatch.setattr(Path, "rename", edit_after_publish)
+    with pytest.raises(ValueError, match="alteradas durante a publicação"):
+        import_predictions(workspace, "new", workspace.run_dir("root") / "predictions", "migration")
+    assert not (dst / "prediction-manifest.json").exists()
+    assert not (dst / "prediction-manifest.json.sha256").exists()
+
+
+@pytest.mark.parametrize(
+    "policies,hits,warnings",
+    [
+        ((True, True), (False, False), set()),
+        ((False, False), (False, False), {"base", "candidate"}),
+        ((True, True), (False, True), {"candidate"}),
+        ((True, True), (None, False), {"candidate"}),
+        ((True, False), (False, False), {"candidate"}),
+        ((None, None), (False, False), {"candidate"}),
+    ],
+)
+def test_structure_runtime_cache_gate(workspace, partial, monkeypatch, policies, hits, warnings):
+    from acessilia_benchmark import cli
+
+    for name, requested, responses in [
+        ("base", (True, True), (False, False)),
+        ("candidate", policies, hits),
+    ]:
+        prepare(workspace, "omnidocbench", name, workspace.data, 2, 42)
+        observations = iter(zip(requested, responses, strict=True))
+
+        def generate(command, log, observations=observations, **kwargs):
+            policy, hit = next(observations)
+            target = Path(command[command.index("--output") + 1])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("generated")
+            write(
+                target.with_suffix(".metadata.json"),
+                {
+                    "technical_warnings": [],
+                    "processing_diagnostics": {"pddl_formula_diagnostics": {}},
+                    "structure_execution": {
+                        "requested_use_remote_cache": policy,
+                        "provenance": {"cache_hit": hit},
+                    },
+                },
+            )
+            return ProcessResult(0, 2, False)
+
+        monkeypatch.setattr(inference, "run_logged", generate)
+        inference.predict(
+            workspace, name, workspace.root, None, engine="structure", provider="docling"
+        )
+    html = workspace.root / "compare.html"
+    result = comparison.compare(workspace, "base", "candidate", "runtime", html_output=html)
+    assert result["runtime"]["candidate"]["remote_cache"] == {
+        "requested_use_remote_cache": policies[0] if policies[0] == policies[1] else None,
+        "mixed_policy": policies[0] != policies[1],
+        "hits": hits.count(True),
+        "misses": hits.count(False),
+        "unknown": hits.count(None),
+    }
+    assert set(result["cache_warnings"]) == warnings
+    assert result["processing_review"] is bool(warnings)
+    assert ("Cache remoto de structure" in html.read_text()) is bool(warnings)
+    monkeypatch.setattr(cli.Workspace, "discover", lambda: workspace)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "bench",
+            "compare",
+            "base",
+            "candidate",
+            "--profile",
+            "runtime",
+            "--fail-on-processing-review",
+        ],
+    )
+    if warnings:
+        with pytest.raises(SystemExit) as exit_info:
+            cli.main()
+        assert exit_info.value.code == 1
+    else:
+        cli.main()

@@ -1,6 +1,5 @@
 """Run Acessilia with validated requests, isolated storage and sealed evidence."""
 
-import fcntl
 import hashlib
 import json
 import os
@@ -8,7 +7,8 @@ import shutil
 from pathlib import Path
 
 from ..adapters import acessilia
-from ..core.runs import freeze_predictions, load_plan
+from ..core.olmocr import DATASET as OLMOCR_DATASET
+from ..core.runs import ISOLATED_CORE_CACHE, freeze_predictions, load_plan, prediction_lock
 from ..core.workspace import Workspace
 from ..io import digest, local_path, read, seal, verify_seal, write
 from ..processes import git, run_logged
@@ -29,11 +29,7 @@ def predict(
     resume: bool = False,
 ) -> None:
     destination, _ = load_plan(workspace, name)
-    with (destination / ".inference.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise ValueError("Outra inferência está usando esta rodada.") from error
+    with prediction_lock(destination):
         _predict(workspace, name, repo, python, timeout, engine, provider, resume)
 
 
@@ -85,8 +81,16 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
         "python": str(selected),
         "interpreter": interpreter,
         "toolbox_runtime": toolbox["identity"],
-        "input_representation": "original image; lossless raster PDF for 2-page windows",
-        "cache": "isolated Core storage; external provider caches follow server configuration",
+        "input_representation": (
+            "original single-page PDF"
+            if plan["dataset"] == OLMOCR_DATASET
+            else "original image; lossless raster PDF for 2-page windows"
+        ),
+        "cache": (
+            ISOLATED_CORE_CACHE
+            if engine == "pipeline"
+            else "external provider caches follow server configuration"
+        ),
         "mode": "normal",
         "engine": engine,
         "provider": provider,

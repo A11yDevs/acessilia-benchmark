@@ -89,7 +89,8 @@ def test_unlabelled_auto_uses_runtime(workspace, steps, monkeypatch):
             "test": {"evaluator": None, "revision": "fixture"},
         },
     )
-    report = pipeline.run_dataset(workspace, "test", Path("/core"), skip_setup=True)
+    report = pipeline.run_dataset(workspace, "test", Path("/core"))
+    assert "setup" not in [s[0] for s in steps]
     assert steps[-1][1][2] == "runtime"
     assert report.parent.name == "runtime-report"
     assert "runtime_versions" not in [s[0] for s in steps]
@@ -118,6 +119,7 @@ def test_real_orchestration_generates_sealed_runtime_report(
     from acessilia_benchmark.services import inference
 
     dataset_factory()
+    (workspace.root / "evaluation/uv.lock").unlink()
     monkeypatch.setattr(pipeline, "resolve_python", lambda *args: (tmp_path / "python", {}))
     monkeypatch.setattr(inference, "resolve_python", lambda *args: (tmp_path / "python", {}))
     from acessilia_benchmark.services.toolbox import ToolboxSettings
@@ -147,15 +149,41 @@ def test_real_orchestration_generates_sealed_runtime_report(
         tmp_path,
         name="combined",
         profile="runtime",
-        skip_setup=True,
         offline=True,
     )
     assert report.is_file()
     destination, plan = load_plan(workspace, "combined")
+    assert plan["environment_lock_sha256"] is None
+    with pytest.raises(ValueError, match="sem lock"):
+        pipeline.evaluate(workspace, "combined", "full")
     assert len(plan["cases"]) == 3
     validate_predictions(destination, plan)
     assert read(destination / "inference.json")["status"] == "ok"
     assert "Generated Markdown" in next((destination / "predictions").glob("*.md")).read_text()
+
+    from acessilia_benchmark.services.comparison import compare
+
+    lock = workspace.root / "evaluation/uv.lock"
+    lock.write_text("installed")
+    pipeline.run_dataset(
+        workspace, "omnidocbench", tmp_path, name="installed", profile="runtime", offline=True
+    )
+    assert (
+        compare(workspace, "combined", "installed", profile="runtime")["verdict"] == "runtime_only"
+    )
+    lock.write_text("changed")
+    with pytest.raises(ValueError, match="lock Python"):
+        pipeline.evaluate(workspace, "installed", "full")
+    with pytest.raises(ValueError, match="lock Python"):
+        pipeline.evaluate(workspace, "installed")
+    dataset_factory("drdocbench-test")
+    pipeline.run_dataset(workspace, "drdocbench-test", tmp_path, name="unlabelled", offline=True)
+    lock.unlink()
+    pipeline.evaluate(workspace, "unlabelled")
+    pipeline.evaluate(workspace, "installed", "runtime")
+    assert (
+        compare(workspace, "installed", "installed", profile="runtime")["verdict"] == "runtime_only"
+    )
 
 
 @pytest.mark.parametrize("action", ["run", "prepare", "evaluate"])
@@ -188,3 +216,31 @@ def test_cli_defaults_use_complete_dataset_and_auto_profile(
         assert args[4] == 0
     else:
         assert args[2] == "auto"
+
+
+def test_clean_omni_setup_skips_dr_node_dependency(workspace, steps, monkeypatch):
+    from acessilia_benchmark.io import write
+    from acessilia_benchmark.services import render_tools
+
+    monkeypatch.setattr(pipeline, "install_render_tools", render_tools.install)
+    monkeypatch.setattr(render_tools.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(render_tools.shutil, "which", lambda _: "/bin/dpkg-deb")
+    node = {"path": "match-at.tgz", "kind": "node", "url": "file:///missing"}
+    lock = {"artifacts": [node]}
+    write(workspace.root / "evaluation/render-tools.lock.json", lock)
+    (workspace.data / "tools").mkdir()
+    pipeline.run_dataset(workspace, "omnidocbench", Path("/core"))
+    assert not (workspace.root / "vendor/DrDocBench").exists()
+    assert not (workspace.data / "tools/match-at.tgz").exists()
+    assert list(render_tools.required_artifacts(lock, "drdocbench-dev")) == [node]
+    assert list(render_tools.required_artifacts(lock, None)) == [node]
+
+
+def test_olmocr_runtime_does_not_install_evaluator(workspace, steps, monkeypatch):
+    monkeypatch.setattr(
+        pipeline,
+        "load_registry",
+        lambda _: {"olmocr-bench": {"evaluator": {"commit": "ai2"}, "revision": "r"}},
+    )
+    pipeline.run_dataset(workspace, "olmocr-bench", Path("/core"), profile="runtime")
+    assert [s[0] for s in steps] == ["download", "prepare", "predict", "evaluate"]

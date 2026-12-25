@@ -1,0 +1,305 @@
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from acessilia_benchmark.core.olmocr import pdf_cases, read_tests
+from acessilia_benchmark.io import digest, write
+from acessilia_benchmark.services.olmocr import group_counts, parse_official_summary, stage_inputs
+
+
+def test_stage_keeps_matching_assertions_and_counts_only_generated_baselines(tmp_path):
+    snapshot = tmp_path / "snapshot"
+    bench = snapshot / "bench_data"
+    rows = [
+        {"pdf": "math/shared.pdf", "page": 1, "id": "math", "type": "math"},
+        {"pdf": "tables/shared.pdf", "page": 1, "id": "table", "type": "table"},
+        {"pdf": "math/shared.pdf", "page": 1, "id": "native", "type": "baseline"},
+        {"pdf": "tables/other.pdf", "page": 1, "id": "other", "type": "table"},
+    ]
+    for row in rows:
+        pdf = bench / "pdfs" / row["pdf"]
+        pdf.parent.mkdir(parents=True, exist_ok=True)
+        pdf.write_bytes(b"PDF used as an opaque input in the unit test")
+    references = {}
+    for name, group in (("first.jsonl", rows[:2]), ("second.jsonl", rows[2:])):
+        reference = bench / name
+        reference.write_text("\n".join(map(json.dumps, group)), encoding="utf-8")
+        references[str(reference)] = digest(reference)
+    write(
+        snapshot / "download-manifest.json",
+        {
+            "files": [
+                {"path": path.relative_to(snapshot).as_posix()}
+                for path in bench.rglob("*")
+                if path.is_file()
+            ]
+        },
+    )
+    (bench / "extra.jsonl").write_text("Invalid but outside the pinned inventory", encoding="utf-8")
+
+    destination = tmp_path / "run"
+    stage = tmp_path / "stage"
+    cases = [case for _, case in pdf_cases(snapshot) if case["id"].endswith("/shared")]
+    assert {case["prediction"] for case in cases} == {
+        "math/shared_pg1_repeat1.md",
+        "tables/shared_pg1_repeat1.md",
+    }
+    for case in cases:
+        target = destination / "predictions" / case["prediction"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("Markdown from candidate", encoding="utf-8")
+    plan = {"cases": cases, "snapshot": str(snapshot), "reference_sha256": references}
+    plan["input_sha256"] = {path: digest(Path(path)) for c in cases for path in c["images"]}
+    hashes = {c["prediction"]: digest(destination / "predictions" / c["prediction"]) for c in cases}
+    tests = stage_inputs(destination, plan, stage, hashes)
+    original = bench / "pdfs/math/shared.pdf"
+    staged = stage / "pdfs/math/shared.pdf"
+    saved = original.read_bytes()
+    original.write_bytes(b"transient change")
+    assert not staged.is_symlink()
+    assert staged.read_bytes() == saved
+    original.write_bytes(saved)
+    assert tests["tables/shared.pdf_baseline"] == ("tables/shared.pdf", "baseline")
+    assert tests["native"] == ("math/shared.pdf", "second.jsonl")
+    assert group_counts(tests) == {
+        "first.jsonl": 2,
+        "second.jsonl": 1,
+        "baseline": 1,
+    }
+    assert list(read_tests(stage / "second.jsonl")) == [rows[2]]
+    assert sorted(
+        path.relative_to(stage / "pdfs").as_posix() for path in (stage / "pdfs").rglob("*.pdf")
+    ) == [
+        "math/shared.pdf",
+        "tables/shared.pdf",
+    ]
+
+
+def test_rejects_failed_candidate_and_report_with_wrong_macro_average():
+    counts = "        table_tests.jsonl : 50.0% (1/2 tests)\n"
+    for score in ("FAILED (errors)", "100.0%"):
+        with pytest.raises(ValueError, match="oficial"):
+            parse_official_summary(f"acessilia : Average Score: {score}\n{counts}")
+
+
+def test_reads_padded_group_names_in_official_summary():
+    log = (
+        "acessilia            : Average Score: 75.0% ± 0.0% (average of per-JSONL scores)\n"
+        "    Results by JSONL file:\n"
+        "        arxiv_math.jsonl              : 50.0% (1/2 tests)\n"
+        "        baseline                      : 100.0% (1/1 tests)\n"
+    )
+    assert parse_official_summary(log) == (
+        75.0,
+        {"arxiv_math.jsonl": {"passed": 1, "tests": 2}, "baseline": {"passed": 1, "tests": 1}},
+    )
+
+
+@pytest.mark.parametrize("fixture", [True, False])
+def test_olmocr_report_titles_identify_selfchecks(tmp_path, fixture):
+    from acessilia_benchmark.services.olmocr import summarize
+
+    plan = {
+        "fixture": fixture,
+        "dataset": "olmocr-bench",
+        "dataset_revision": "r",
+        "unique_pages": 1,
+        "cases": [{"id": "a", "references": []}],
+    }
+    binding = {"prediction_origin": {"kind": "selfcheck" if fixture else "imported"}}
+    (tmp_path / "evaluator.log").write_text(
+        "acessilia : Average Score: 100.0%\n  baseline : 100.0% (1/1 tests)\n",
+        encoding="utf-8",
+    )
+    summarize(tmp_path, plan, tmp_path, {"a": ("a.pdf", "baseline")}, "basic", binding)
+    for suffix in ("md", "html"):
+        report = (tmp_path / f"report.{suffix}").read_text(encoding="utf-8")
+        assert ("AUTOVERIFICAÇÃO" in report) == fixture
+        assert ("NÃO É SCORE DO ACESSILIA" in report) == fixture
+        assert ("Avaliação oficial do olmOCR-Bench" in report) != fixture
+        if fixture:
+            assert report.index("NÃO É SCORE DO ACESSILIA") < report.index("Score oficial da Ai2")
+
+
+def test_pinned_inventory_rejects_rehashed_annotations(workspace):
+    import hashlib
+
+    from acessilia_benchmark.core.catalog import MANIFEST, verify
+    from acessilia_benchmark.core.olmocr import DATASET, verify_plan_inventory
+
+    root = workspace.data / DATASET / "fixture"
+    path = root / "bench_data/example.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text('{"max_diffs":5}\n')
+    row = {"path": "bench_data/example.jsonl", "bytes": path.stat().st_size, "sha256": digest(path)}
+    identity = {"repo_id": "example", "revision": "fixture", "split": "benchmark"}
+    manifest = dict(identity, schema_version=1, dataset_id=DATASET, files=[row])
+    write(root / MANIFEST, manifest)
+    canonical = json.dumps(
+        [[row["path"], row["bytes"], row["sha256"]]], separators=(",", ":")
+    ).encode()
+    spec = dict(
+        identity,
+        expected_files=1,
+        expected_bytes=row["bytes"],
+        inventory_sha256=hashlib.sha256(canonical).hexdigest(),
+    )
+    verify(DATASET, spec, workspace.data)
+    path.write_text('{"max_diffs":0}\n')
+    plan = {
+        "snapshot": str(root),
+        "input_sha256": {},
+        "reference_sha256": {str(path): digest(path)},
+    }
+    with pytest.raises(ValueError, match="inventário canônico"):
+        verify_plan_inventory(plan, spec)
+    row["sha256"] = digest(path)
+    write(root / MANIFEST, manifest)
+    with pytest.raises(ValueError, match="Inventário olmOCR"):
+        verify(DATASET, spec, workspace.data)
+    with pytest.raises(ValueError, match="Inventário olmOCR"):
+        verify_plan_inventory(plan, spec)
+
+
+@pytest.mark.parametrize("edited", ["prediction", "annotation", "pdf"])
+def test_stage_rejects_transient_source_edits(tmp_path, monkeypatch, edited):
+    bench = tmp_path / "bench_data"
+    pdf = bench / "pdfs/a.pdf"
+    pdf.parent.mkdir(parents=True)
+    pdf.write_bytes(b"PDF")
+    ref = bench / "tests.jsonl"
+    ref.write_text('{"id":"a","pdf":"a.pdf","type":"baseline"}')
+    prediction = tmp_path / "predictions/a.md"
+    prediction.parent.mkdir()
+    prediction.write_text("original")
+    plan = {
+        "snapshot": str(tmp_path),
+        "input_sha256": {str(pdf): digest(pdf)},
+        "reference_sha256": {str(ref): digest(ref)},
+        "cases": [{"images": [str(pdf)], "prediction": "a.md"}],
+    }
+    hashes = {"a.md": digest(prediction)}
+    copy = shutil.copyfile
+    read_bytes = Path.read_bytes
+
+    def transient_copy(src, dst):
+        if src != (pdf if edited == "pdf" else prediction):
+            return copy(src, dst)
+        saved = src.read_bytes()
+        try:
+            src.write_bytes(b"")
+            return copy(src, dst)
+        finally:
+            src.write_bytes(saved)
+
+    def transient_read(path):
+        saved = read_bytes(path)
+        if path != ref:
+            return saved
+        try:
+            path.write_bytes(saved + b" ")
+            return read_bytes(path)
+        finally:
+            path.write_bytes(saved)
+
+    if edited in ("prediction", "pdf"):
+        monkeypatch.setattr(shutil, "copyfile", transient_copy)
+        message = "diverge do plano: a.pdf" if edited == "pdf" else "diverge do manifesto: a.md"
+    else:
+        monkeypatch.setattr(Path, "read_bytes", transient_read)
+        message = "divergentes do plano: tests.jsonl"
+    with pytest.raises(ValueError, match=message):
+        stage_inputs(tmp_path, plan, tmp_path / "stage", hashes)
+    assert digest(pdf) == plan["input_sha256"][str(pdf)]
+    assert digest(prediction) == hashes["a.md"]
+    assert digest(ref) == plan["reference_sha256"][str(ref)]
+
+
+@pytest.mark.parametrize("profile", ["basic", "full"])
+@pytest.mark.parametrize(
+    "policy,hit,affected",
+    [
+        (True, False, set()),
+        (False, False, {"base", "candidate"}),
+        (True, True, {"candidate"}),
+        (True, None, {"candidate"}),
+    ],
+)
+def test_quality_comparison_reports_structure_cache(
+    workspace, monkeypatch, profile, policy, hit, affected
+):
+    from acessilia_benchmark.io import read
+    from acessilia_benchmark.services import comparison, olmocr
+
+    plan = {
+        "fixture": False,
+        "dataset": "olmocr-bench",
+        "dataset_revision": "r",
+        "unique_pages": 1,
+        "window_size": 1,
+        "evaluator": {},
+        "environment_lock_sha256": "lock",
+        "reference_sha256": {},
+        "input_sha256": {"a.pdf": "hash"},
+        "cases": [{"id": "a", "images": ["a.pdf"], "prediction": "a.md", "references": []}],
+    }
+    for name, requested, cached, seconds in (
+        ("base", True, False, 10),
+        ("candidate", policy, hit, 1),
+    ):
+        dst = workspace.run_dir(name)
+        metadata = dst / "predictions/a.metadata.json"
+        write(
+            metadata,
+            {
+                "technical_warnings": [],
+                "processing_diagnostics": {"pddl_formula_diagnostics": {}},
+                "structure_execution": {
+                    "requested_use_remote_cache": requested,
+                    "provenance": {"cache_hit": cached},
+                },
+            },
+        )
+        write(dst / "system.json", {"engine": "structure"})
+        write(
+            dst / "inference.json",
+            {
+                "cases": [
+                    {
+                        "id": "a",
+                        "pages": 1,
+                        "status": "ok",
+                        "metadata_sha256": digest(metadata),
+                        "seconds": seconds,
+                    }
+                ]
+            },
+        )
+        artifacts = dst / profile
+        artifacts.mkdir()
+        (artifacts / "evaluator.log").write_text(
+            "acessilia : Average Score: 100.0%\n  baseline : 100.0% (1/1 tests)\n"
+        )
+        olmocr.summarize(
+            dst,
+            plan,
+            artifacts,
+            {"a": ("a.pdf", "baseline")},
+            profile,
+            {"prediction_origin": {"kind": "acessilia"}},
+        )
+
+    def load(workspace, name, profile):
+        return plan, read(workspace.run_dir(name) / profile / "summary.json")
+
+    monkeypatch.setattr(comparison, "_load", load)
+    html = workspace.root / "compare.html"
+    result = comparison.compare(workspace, "base", "candidate", profile, html_output=html)
+    assert result["verdict"] == "no_regression"
+    assert result["runtime_deltas"]["total_seconds"] == -9
+    assert result["runtime"]["candidate"]["remote_cache"]["hits"] == int(hit is True)
+    assert set(result["cache_warnings"]) == affected
+    assert result["processing_review"] is bool(affected)
+    assert ("Cache remoto de structure" in html.read_text()) is bool(affected)

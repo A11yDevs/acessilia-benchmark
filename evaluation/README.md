@@ -61,7 +61,7 @@ uv run --extra datasets acessilia-benchmark run drdocbench-dev \
 
 Por padrão, roda todos os casos. `--limit N` reduz a amostra; `--seed 42`
 define uma seleção determinística. O perfil automático escolhe `full` para
-Dr.DocBench dev e OmniDocBench, e `runtime` para Dr.DocBench test. Também é
+Dr.DocBench dev, OmniDocBench e olmOCR-Bench, e `runtime` para Dr.DocBench test. Também é
 possível executar cada etapa separadamente:
 
 ```bash
@@ -184,7 +184,19 @@ referências. Essa entrada fica registrada no plano.
 requisições contêm identificador e imagens, sem referências.
 
 O Core executa com diretórios isolados em `runs/<rodada>/runtime/` para dados,
-logs e temporários. O adaptador desativa dry-run e recusa estados inválidos. O
+logs e temporários. Na engine `pipeline`, cada chamada do adaptador usa um
+cache local vazio e temporário, inclusive ao repetir um caso. Assim, o Core
+não lê nem altera o cache de processamento do checkout em `var/temp/cache`.
+Essa medida não altera caches remotos dos provedores. Para comparar versões
+avaliadas antes dessa correção, execute novas inferências em novas rodadas.
+Reavaliar o Markdown antigo mantém eventuais respostas reutilizadas.
+Por isso, `compare` nos perfis de qualidade e a importação direta da pasta
+`predictions` de uma rodada do Benchmark recusam inferências da pipeline sem
+evidência de cache isolado em `system.json`. Não copie o Markdown para contornar
+essa verificação. Para arquivos externos, a origem precisa ser verificada
+por quem os fornece. A engine `structure` não usa o cache de processamento do Core.
+
+O adaptador desativa dry-run e recusa estados inválidos. O
 commit do Core, dependências, configuração não secreta e identidade reportada
 pela API/providers Toolbox são registrados. `predict` recusa iniciar se algum
 provider configurado não estiver saudável. A pré-verificação não garante sucesso
@@ -193,6 +205,129 @@ de uma chamada real ao modelo.
 em timeout, mas uma requisição já enviada pode continuar no servidor. Rodadas
 incompletas não são pontuadas. Modelos, serviços externos e caches precisam ser
 controlados à parte para reproduzir a inferência.
+
+## olmOCR-Bench completo
+
+```bash
+uv run --extra datasets acessilia-benchmark run olmocr-bench --acessilia-repo ../acessilia
+```
+
+Sem `--limit`, a rodada inclui os 1.403 PDFs originais de uma página. Com
+`--limit`, a amostra usa a categoria dos PDFs e a seed para distribuir os casos.
+Para baixar, preparar e verificar o avaliador separadamente:
+
+```bash
+uv run --extra datasets acessilia-datasets download olmocr-bench
+uv run acessilia-datasets verify olmocr-bench
+uv run acessilia-benchmark setup olmocr-bench
+uv run acessilia-benchmark smoke olmocr-bench --run check-olmocr
+```
+
+Com `run --profile runtime`, o pipeline dispensa o setup do avaliador e do
+Chromium. Se o ambiente ainda não tiver lock, prepare uma nova rodada após
+o setup para calcular métricas de qualidade.
+
+O `setup` instala as dependências fixadas do avaliador e o Chromium do Playwright
+em `vendor/`. A máquina também precisa das bibliotecas de sistema do Chromium.
+`basic` e `full` executam o mesmo protocolo oficial da Ai2, com KaTeX para fórmulas.
+O catálogo fixa o SHA-256 do inventário olmOCR por revisão, calculado sobre as
+linhas ordenadas de caminho, tamanho e SHA-256 de cada arquivo. A verificação
+também se aplica a planos antigos ao carregar a rodada.
+O avaliador é extraído dos blobs da revisão fixada sem filtros locais do Git.
+Antes de executar o Ai2, o Benchmark copia os PDFs selecionados para uma pasta
+temporária e confere o SHA-256 de cada cópia com o plano da rodada. Assim,
+alterações posteriores no snapshot não afetam os PDFs lidos pelo avaliador.
+O Benchmark também confere os hashes das cópias de Markdown
+com o manifesto de previsões. A filtragem das anotações usa os mesmos bytes
+JSONL conferidos contra o plano da rodada.
+Cada avaliação usa um cache KaTeX temporário exclusivo, descartado ao terminar.
+`smoke` usa Markdown sintético para verificar a infraestrutura.
+
+O `evaluate` registra o score oficial da Ai2, que é a média das taxas de aprovação
+dos grupos, incluindo os testes básicos que o avaliador acrescenta aos PDFs que
+precisam deles. A rodada exporta relatórios Markdown e HTML, o resumo JSON, a
+saída do avaliador e, quando há falhas, os testes que falharam em JSONL. Para
+alimentar `import-predictions` com Markdown de outra ferramenta, siga os caminhos
+`prediction` de `plan.json`. `compare` usa a mesma amostra e compara o score e as
+taxas por grupo e por PDF. Cada PDF inclui todos os seus testes, inclusive a
+baseline. Uma queda acima da tolerância em qualquer PDF aciona
+`--fail-on-regression`, mesmo quando outro PDF melhora. Relatórios antigos sem
+métricas por PDF exigem nova avaliação. [Avaliador oficial da Ai2](https://github.com/allenai/olmocr/tree/v0.4.0/olmocr/bench).
+
+[Dados oficiais](https://huggingface.co/datasets/allenai/olmOCR-bench) ·
+[Avaliador oficial](https://github.com/allenai/olmocr/tree/v0.4.0/olmocr/bench).
+
+### Reavaliar rodadas antigas do olmOCR-Bench
+
+Se a inferência usou o cache compartilhado do Core ou não há evidência de
+isolamento da pipeline, prepare outra rodada e repita `predict` e `evaluate`.
+A migração por importação abaixo só vale para previsões de origem confiável.
+
+Se `compare` indicar que faltam métricas por PDF, preserve a rodada original
+inteira, inclusive planos, previsões, relatórios e evidências de inferência.
+`evaluate` recusa sobrescrever um perfil já avaliado. Para cada rodada, escolha
+um nome novo e use a mesma revisão do dataset, amostra, seed e perfil.
+
+No exemplo, substitua `base-antiga` e `base-reavaliada` pelos nomes das rodadas.
+Copie `limit` e `seed` do `plan.json` original (zero inclui todos os PDFs).
+Use `basic` se esse era o perfil original.
+
+```bash
+uv run acessilia-benchmark prepare olmocr-bench --run base-reavaliada --limit 8 --seed 42
+```
+
+Confira `dataset_revision`, os IDs e a ordem de `cases` nos dois planos.
+Mesmo com a mesma seed, versões antigas podem ter escolhido PDFs diferentes.
+Se a amostra divergir, pare aqui. Para uma amostra nova, gere previsões novas.
+
+```bash
+uv run acessilia-benchmark import-predictions --run base-reavaliada \
+    --source runs/base-antiga/predictions --label "Reavaliação de base-antiga"
+```
+
+`predict` e `import-predictions` usam o mesmo bloqueio por rodada até concluir
+o manifesto. Se houver uma gravação em andamento, a segunda operação falha
+sem substituir os arquivos. Para comparar previsões, use rodadas distintas.
+
+O importador procura evidências de rodada junto à pasta informada e ao destino
+de links simbólicos, mesmo após renomeação. Se encontrar uma rodada, exige o manifesto
+original selado e o `plan.json` vinculado a ele. Os planos devem concordar
+quanto ao dataset, à revisão, à seleção, ao mapeamento dos casos e aos hashes
+das entradas e referências. O ambiente do avaliador pode mudar na reavaliação.
+O importador confere os caminhos e hashes dos arquivos Markdown antes da cópia
+e compara os arquivos publicados com a origem antes de selar o manifesto.
+Se houver divergência ou metadados inesperados, preserve a pasta para diagnóstico
+e repita a importação em uma nova rodada.
+Para previsões do Acessilia, o Benchmark confere os hashes do Markdown e dos
+metadados de cada caso com `inference.json` ao criar o manifesto, validar
+a rodada e importar as previsões. Preserve esses arquivos junto com `system.json`.
+A cada migração, o novo manifesto preserva a origem, os hashes dos manifestos
+anteriores e, para o Core, o commit, a engine e a política de cache. A primeira
+migração registra a assinatura do dataset calculada a partir do plano original
+selado. Cada nova migração e comparação de qualidade confere essa assinatura.
+Se uma rodada intermediária não tiver a assinatura, reimporte diretamente da
+inferência original ou da primeira importação de Markdown externo. Importações
+antigas sem proveniência verificável não podem ser reimportadas nem comparadas
+por qualidade. Volte à origem confiável ou repita a inferência. Previsões de
+autoverificação não podem ser migradas. Execute `smoke` novamente.
+Preserve também os arquivos de evidência. Markdown externo avulso continua
+aceito, mas não comprova a política de cache da inferência.
+
+```bash
+uv run acessilia-benchmark evaluate --run base-reavaliada --profile full
+```
+
+A nova rodada
+registra previsões importadas. Consulte a original para tempos, diagnósticos
+e autoria da inferência. Para autoverificações, execute `smoke olmocr-bench`
+com outro `--run` em vez de importar as previsões sintéticas.
+
+Repita para a candidata com a mesma versão do Benchmark e do avaliador.
+Compare apenas as novas rodadas com o mesmo perfil.
+
+```bash
+uv run acessilia-benchmark compare base-reavaliada candidata-reavaliada --profile full
+```
 
 ## Importar previsões
 
@@ -237,7 +372,9 @@ vazia. `case_metrics` preserva as observações na unidade do plano. Agrupamento
 por documento só é produzido para um `document_id` explícito; grupo de seleção
 é uma dimensão separada.
 
-O importador recebe um `.md` UTF-8 por caso, com o caminho relativo registrado em
+O importador recebe um `.md` UTF-8 por caso. Se houver bytes inválidos, informa
+o caminho e interrompe a importação antes de publicar as previsões. Corrija o
+arquivo e repita a importação na mesma rodada. Use o caminho relativo registrado em
 `plan.json` no campo `cases[].prediction`. Uma etapa externa de OCR, tabelas ou
 fórmulas pode gerar esses arquivos e ser comparada pelo componente correspondente
 em `summary.json`. Compare apenas métricas com referência para a etapa testada.
@@ -258,6 +395,17 @@ com `dpkg-deb`, instale os artefatos fixados e depois prepare os avaliadores:
 uv run acessilia-benchmark setup
 uv run acessilia-benchmark setup-render-tools
 ```
+
+Para instalar apenas o necessário para o OmniDocBench, use os comandos abaixo
+em vez da instalação completa. O checkout do DrDocBench é dispensado.
+
+```bash
+uv run acessilia-benchmark setup omnidocbench
+uv run acessilia-benchmark setup-render-tools omnidocbench
+```
+
+Para o DrDocBench, use `drdocbench-dev` nos dois comandos. Sem argumento,
+`setup-render-tools` mantém a instalação completa, incluindo `match-at`.
 
 O instalador guarda ferramentas e fontes em `data/tools/` e não altera os
 pacotes do sistema. Em outras distribuições, instale os requisitos conforme os
@@ -308,7 +456,23 @@ Para comparação visual offline, use `compare --html-output caminho.html`; o HT
 é autocontido e inclui deltas agregados, por grupo, por caso e por documento com
 ID explícito, além dos denominadores e da proveniência. A tabela semântica
 repete os valores do gráfico e os estados usam texto, sem depender apenas de
-cor. `runtime` permanece separado da qualidade.
+cor. `runtime` permanece separado da qualidade. Se a pipeline não comprovar
+isolamento do cache do Core, a comparação mantém os tempos para diagnóstico,
+marca `processing_review` e identifica a rodada afetada em `cache_warnings`
+e no HTML. Repita a inferência antes de tirar conclusões sobre desempenho.
+
+Nos perfis `runtime`, `basic` e `full`, o resumo `runtime.remote_cache` da engine
+`structure` registra a política solicitada e conta os casos com e sem reutilização
+e os casos sem informação de cache. Quando há tempos de inferência, políticas
+divergentes, respostas reutilizadas ou evidências incompletas geram avisos no JSON
+e no HTML e acionam `--fail-on-processing-review`. Os deltas permanecem
+disponíveis para diagnóstico. Esses avisos não alteram o score nem o resultado
+de `--fail-on-regression`.
+
+Se um relatório antigo de `structure` incluir tempos sem dados de cache,
+a comparação sinaliza política desconhecida. Para conferir os metadados
+selados, regenere o relatório com `evaluate --profile runtime` em cada rodada.
+Preserve as avaliações de qualidade existentes.
 
 O CI cobre `prepare`, `import-predictions`, `evaluate` e `compare` com dados,
 referências e previsões versionados e um avaliador determinístico de teste. Essa

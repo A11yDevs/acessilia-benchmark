@@ -5,7 +5,8 @@ from pathlib import Path
 from uuid import uuid4
 
 from ..core.catalog import download, load_registry
-from ..core.runs import prepare
+from ..core.olmocr import DATASET as OLMOCR_DATASET
+from ..core.runs import prepare, single_page
 from ..core.selection import parse_selection_manifest, selection_cases, validate_selection_options
 from ..core.workspace import Workspace
 from .doctor import resolve_python
@@ -41,7 +42,7 @@ def run_dataset(
         validate_selection_options(dataset, limit, seed, window_size)
     if window_size not in (1, 2):
         raise ValueError("Janela deve ter uma ou duas páginas.")
-    if engine == "structure" and dataset != "omnidocbench" and window_size != 1:
+    if engine == "structure" and not single_page(dataset) and window_size != 1:
         raise ValueError("Engine structure requer --window-size 1.")
     spec = load_registry(workspace)[dataset]
     if profile == "auto":
@@ -52,7 +53,7 @@ def run_dataset(
         raise ValueError("Dataset sem referências; use --profile runtime ou auto.")
     if limit < 0 or timeout <= 0 or evaluation_timeout <= 0:
         raise ValueError("Limite deve ser >= 0 e timeouts devem ser positivos.")
-    if offline and not skip_setup:
+    if offline and not skip_setup and profile != "runtime":
         raise ValueError("--offline requer --skip-setup e ambientes previamente preparados.")
     name = name or f"{dataset}-{datetime.now(UTC):%Y%m%dT%H%M%S}-{uuid4().hex[:8]}"
     destination = workspace.run_dir(name)
@@ -69,10 +70,10 @@ def run_dataset(
         selection_path = selection_file.expanduser().resolve()
         selection_manifest = parse_selection_manifest(selection_path.read_bytes())
         selection_cases(selection_manifest, dataset, manifest.parent, spec)
-    if not skip_setup:
-        setup(workspace)
-        if profile == "full":
-            install_render_tools(workspace)
+    if not skip_setup and profile != "runtime":
+        setup(workspace, dataset)
+        if profile == "full" and dataset != OLMOCR_DATASET:
+            install_render_tools(workspace, dataset)
     if profile != "runtime":
         runtime_versions(workspace, profile, dataset)
     prepare(
@@ -84,6 +85,7 @@ def run_dataset(
         seed,
         window_size=window_size,
         selection_file=selection_file,
+        runtime_only=profile == "runtime",
     )
     predict(workspace, name, repo, selected, timeout, engine=engine, provider=provider)
     evaluate(workspace, name, profile, timeout=evaluation_timeout)

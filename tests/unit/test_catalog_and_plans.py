@@ -125,6 +125,7 @@ def test_import_is_sealed_and_does_not_claim_acessilia(workspace, dataset_factor
     assert read(destination / "prediction-manifest.json")["origin"] == {
         "kind": "imported",
         "label": "external-model",
+        "provenance": {"source": "external", "manifests": []},
     }
     (destination / "predictions" / filename).write_text("modified", encoding="utf-8")
     with pytest.raises(ValueError, match="alteradas"):
@@ -140,3 +141,32 @@ def test_evaluator_changes_in_catalog_invalidate_existing_plan(workspace, datase
     write(catalog_path, catalog)
     with pytest.raises(ValueError, match="configuração do avaliador mudou"):
         load_plan(workspace, "round")
+
+
+@pytest.mark.parametrize(
+    "content,valid",
+    [(b"\xff", False), (b"ok" * 32768 + b"\xe2", False), (b"", True), ("ação".encode(), True)],
+    ids=["invalid", "truncated", "empty", "unicode"],
+)
+def test_import_requires_utf8_before_publication(
+    workspace, dataset_factory, tmp_path, content, valid
+):
+    dataset_factory()
+    dst, plan = prepare(workspace, "omnidocbench", "encoding", workspace.data, 2, 42)
+    source = tmp_path / "external"
+    source.mkdir()
+    first, last = [case["prediction"] for case in plan["cases"]]
+    (source / first).write_text("valid")
+    (source / last).write_bytes(content)
+    if valid:
+        import_predictions(workspace, "encoding", source, "external")
+        assert (dst / "predictions" / last).read_bytes() == content
+    else:
+        with pytest.raises(ValueError, match="UTF-8 inválido") as exc:
+            import_predictions(workspace, "encoding", source, "external")
+        assert last in str(exc.value)
+        assert not (dst / "predictions").exists()
+        assert not (dst / "prediction-manifest.json").exists()
+        (source / last).write_text("corrected")
+        import_predictions(workspace, "encoding", source, "external")
+    validate_predictions(dst, plan)

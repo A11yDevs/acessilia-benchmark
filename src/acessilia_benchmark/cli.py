@@ -53,8 +53,12 @@ def main():
     sub.add_argument("--window-size", type=int, choices=[1, 2], default=2)
     sub.add_argument("--engine", choices=["pipeline", "structure"], default="pipeline")
     sub.add_argument("--provider", help="Provider da Toolbox; requer engine structure.")
-    commands.add_parser("setup")
-    commands.add_parser("setup-render-tools", help="Instalar ferramentas locais de renderização.")
+    sub = commands.add_parser("setup")
+    sub.add_argument("dataset", choices=load_registry(workspace), nargs="?")
+    sub = commands.add_parser(
+        "setup-render-tools", help="Instalar ferramentas locais de renderização."
+    )
+    sub.add_argument("dataset", choices=("omnidocbench", "drdocbench-dev"), nargs="?")
     for action in ("prepare", "smoke"):
         sub = commands.add_parser(action)
         sub.add_argument("dataset", choices=load_registry(workspace))
@@ -105,6 +109,11 @@ def main():
     sub.add_argument("--profile", choices=["auto", "basic", "full", "runtime"], default="auto")
     sub.add_argument("--timeout", type=float, default=1800)
     sub = commands.add_parser("doctor")
+    sub.add_argument(
+        "--dataset",
+        choices=load_registry(workspace),
+        help="Verificar apenas o avaliador deste dataset após setup seletivo.",
+    )
     sub.add_argument("--acessilia-repo", type=Path)
     sub.add_argument("--python", type=Path)
     sub.add_argument(
@@ -158,7 +167,9 @@ def main():
             if args.fail_on_processing_review and result["processing_review"]:
                 parser.exit(1)
         elif args.action == "doctor":
-            result = diagnose(workspace, args.acessilia_repo, args.python, args.toolbox_url)
+            result = diagnose(
+                workspace, args.acessilia_repo, args.python, args.toolbox_url, args.dataset
+            )
             if args.output:
                 write(args.output, result)
             print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -169,9 +180,9 @@ def main():
         elif args.action == "import-predictions":
             import_predictions(workspace, args.run, args.source, args.label)
         elif args.action == "setup-render-tools":
-            install_render_tools(workspace)
+            install_render_tools(workspace, args.dataset)
         elif args.action == "setup":
-            setup(workspace)
+            setup(workspace, args.dataset)
         elif args.action == "prepare":
             if args.limit < 0:
                 raise ValueError("--limit deve ser >= 0.")

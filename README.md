@@ -1,7 +1,7 @@
 # Acessilia Benchmark
 
 CLI para executar e avaliar a conversão de documentos pelo Acessilia em
-Dr.DocBench e OmniDocBench. O fluxo baixa e verifica dados, executa inferência e
+Dr.DocBench, OmniDocBench e olmOCR-Bench. O fluxo baixa e verifica dados, executa inferência e
 gera relatórios. Também há comparação de rodadas, retomada, submissão
 Dr.DocBench, execução Slurm e autoverificação dos avaliadores.
 
@@ -18,18 +18,19 @@ uv run --extra datasets acessilia-benchmark run drdocbench-dev --acessilia-repo 
 Esse comando roda todos os casos dev, usando janelas padrão de duas páginas.
 Para uma amostra menor, acrescente `--limit 10`. O `run` baixa os dados ausentes,
 prepara os avaliadores, faz a inferência e gera o relatório. O perfil `auto` usa
-`full` para dev e OmniDocBench, e `runtime` para Dr.DocBench test. Teste não tem
+`full` para Dr.DocBench dev, OmniDocBench e olmOCR-Bench, e `runtime` para Dr.DocBench test. Teste não tem
 referências locais para métricas de qualidade.
 
-### Métricas iniciais nos três datasets
+### Rodadas por dataset
 
-O fluxo abaixo usa uma página por caso Dr.DocBench e todos os casos dos três
-datasets. Para uma amostra rápida, acrescente `--limit 10` a cada comando.
+O fluxo abaixo usa uma página por caso e percorre todos os casos de cada conjunto.
+Para uma amostra rápida, acrescente `--limit 10` ao comando desejado.
 
 ```bash
 export ACESSILIA_REPO=../acessilia
 uv run --extra datasets acessilia-benchmark run drdocbench-dev --window-size 1
 uv run --extra datasets acessilia-benchmark run omnidocbench
+uv run --extra datasets acessilia-benchmark run olmocr-bench
 uv run --extra datasets acessilia-benchmark run drdocbench-test --window-size 1
 ```
 
@@ -46,7 +47,7 @@ rodada e registra a identidade da API e dos providers em `system.json`. A chave
 da API é usada apenas na consulta autenticada e não aparece nos artefatos. A
 qualidade de uma rodada também depende dos serviços, modelos e provedores do Core.
 
-Cada rodada recebe um nome único. Dev e Omni têm referências e geram relatórios
+Cada rodada recebe um nome único. Dr.DocBench dev, OmniDocBench e olmOCR-Bench geram relatórios
 de qualidade em `runs/<rodada>/<perfil>/report.html` e `report.md`. O relatório de
 execução fica em `runs/<rodada>/runtime-report/report.md`. Para detalhes de
 seleção, perfis e limites, consulte [avaliação](evaluation/README.md). Para usar
@@ -108,8 +109,7 @@ Para verificar os avaliadores sem chamar o Acessilia:
 uv run acessilia-benchmark smoke drdocbench-dev --run check-dr
 ```
 
-`smoke` usa referências conhecidas como previsões e não mede a qualidade do
-Acessilia.
+`smoke` usa previsões de autoverificação, sem inferência do Acessilia.
 
 ## Datasets e condições de uso
 
@@ -118,6 +118,7 @@ Acessilia.
 | `drdocbench-dev` | 986 páginas, 66 documentos | Qualidade e execução; resultado por janela não é o score oficial |
 | `drdocbench-test` | 509 páginas, 34 documentos; referências retidas | Apenas execução; sem score local de qualidade |
 | `omnidocbench` | 1.651 imagens de página e anotações | Qualidade e execução |
+| `olmocr-bench` | 1.403 PDFs de uma página e 7.019 testes anotados | Score oficial da Ai2 e taxas de aprovação por grupo |
 
 Revisões, fontes e inventários estão em [`datasets/registry.json`](datasets/registry.json).
 Os dados são baixados para uso local e não estão incluídos no repositório.

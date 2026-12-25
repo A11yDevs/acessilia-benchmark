@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import tempfile
+from contextlib import chdir
 from pathlib import Path
 
 
@@ -28,7 +29,8 @@ def main():
     request = json.loads(args.request.read_text(encoding="utf-8"))
     if set(request) != {"id", "images"} or not request["images"]:
         raise ValueError("Request inválido; somente id e imagens são permitidos.")
-    if any(not Path(path).is_file() for path in request["images"]):
+    images = [Path(path).absolute() for path in request["images"]]
+    if any(not path.is_file() for path in images):
         raise ValueError("Imagem de entrada ausente.")
     repo = args.repo.resolve()
     adapter_directory = Path(__file__).resolve().parent
@@ -46,13 +48,14 @@ def main():
         and settings.pddl_execute_dry_run
     ):
         raise RuntimeError("Desative PDDL_EXECUTE_DRY_RUN para avaliar conversão real.")
-    images = [Path(path) for path in request["images"]]
     structure_execution = None
     with tempfile.TemporaryDirectory(prefix="acessilia-benchmark-") as temporary:
         source = images[0]
+        input_representation = "original_pdf" if source.suffix.lower() == ".pdf" else "image"
         if len(images) > 1:
             source = Path(temporary) / "window.pdf"
             pack_images(images, source)
+            input_representation = "lossless_raster_pdf_72dpi"
         if args.engine == "structure":
             from scripts.bench.core import payload_to_canonical
 
@@ -79,9 +82,18 @@ def main():
                 raise RuntimeError("Provider retornou cache_hit=true apesar de no_cache.")
             canonical = payload_to_canonical(payload)
         else:
+            from backend.services import cache
+
+            # Core uses a checkout-relative cache independent of DATA_DIR. Each
+            # adapter subprocess handles one case, including on retries.
+            if not hasattr(cache, "CACHE_DIR"):
+                raise RuntimeError("Não foi possível isolar o cache local do Core.")
+            cache.CACHE_DIR = Path(temporary) / "cache"
             from backend.service import process
 
-            canonical = asyncio.run(process(source, mode=args.mode))
+            # Core also writes var/output/canonical relative to the process cwd.
+            with chdir(temporary):
+                canonical = asyncio.run(process(source, mode=args.mode))
         execution_metadata = canonical.get("metadata") or canonical.get("canonical_metadata") or {}
         status = execution_metadata.get("pddl_execution_status")
         if status in {"failed", "replan-required", "dry-run-completed"}:
@@ -139,7 +151,7 @@ def main():
             )
         },
         "prediction_sha256": hashlib.sha256(markdown.encode()).hexdigest(),
-        "input_representation": "image" if len(images) == 1 else "lossless_raster_pdf_72dpi",
+        "input_representation": input_representation,
     }
     args.output.with_suffix(".metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
 

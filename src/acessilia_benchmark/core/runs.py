@@ -1,11 +1,17 @@
 """Create immutable evaluation plans and validate artifacts."""
 
+import fcntl
+import hashlib
+import json
+import re
 import shutil
+import tempfile
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
 from ..io import digest, local_path, read, seal, verify_seal, write
-from . import dr_selection
+from . import dr_selection, olmocr
 from .catalog import load_registry, verify
 from .sampling import ordered_cases
 from .selection import (
@@ -18,6 +24,20 @@ from .selection import (
 )
 from .workspace import Workspace
 
+ISOLATED_CORE_CACHE = (
+    "per-invocation temporary Core cache; external provider caches follow server configuration"
+)
+
+
+def environment_lock(workspace, dataset):
+    return workspace.root / (
+        olmocr.REQUIREMENTS if dataset == olmocr.DATASET else "evaluation/uv.lock"
+    )
+
+
+def single_page(dataset):
+    return dataset in {"omnidocbench", olmocr.DATASET}
+
 
 def prepare(
     workspace: Workspace,
@@ -29,6 +49,7 @@ def prepare(
     fixture=False,
     window_size=2,
     selection_file=None,
+    runtime_only=False,
 ):
     destination = workspace.run_dir(name)
     if destination.exists():
@@ -47,7 +68,7 @@ def prepare(
         selection_bytes = Path(selection_file).expanduser().read_bytes()
         selection_manifest = parse_selection_manifest(selection_bytes)
         cases = selection_cases(selection_manifest, dataset, snapshot, spec, cases)
-    if fixture:
+    if fixture and dataset != olmocr.DATASET:
 
         def categories(case):
             pages = case.get("reference_pages")
@@ -73,6 +94,8 @@ def prepare(
     predictions = [case["prediction"] for case in cases]
     if len(predictions) != len(set(predictions)):
         raise ValueError("Colisão de nomes de previsões.")
+    lock = environment_lock(workspace, dataset)
+    lock_hash = None if runtime_only and not lock.is_file() else digest(lock)
     destination.mkdir(parents=True)
     if selection_file:
         selection_path = destination / SELECTION_FILENAME
@@ -103,7 +126,7 @@ def prepare(
         "dataset_revision": spec["revision"],
         "snapshot": str(snapshot),
         "seed": seed,
-        "window_size": 1 if dataset == "omnidocbench" else window_size,
+        "window_size": 1 if single_page(dataset) else window_size,
         "limit": limit,
         "fixture": fixture,
         "cases": cases,
@@ -111,7 +134,7 @@ def prepare(
         "unique_pages": len(inputs),
         "windows": len(cases),
         "evaluator": spec["evaluator"],
-        "environment_lock_sha256": digest(workspace.root / "evaluation/uv.lock"),
+        "environment_lock_sha256": lock_hash,
         "created_at": datetime.now(UTC).isoformat(),
         **hashes,
     }
@@ -136,7 +159,7 @@ def run_reference_hashes(destination, plan):
     return references
 
 
-def load_plan(workspace: Workspace, name):
+def load_plan(workspace: Workspace, name, *, check_lock=True):
     destination = workspace.run_dir(name)
     plan = read(destination / "plan.json")
     if plan.get("schema_version") != 2:
@@ -148,13 +171,21 @@ def load_plan(workspace: Workspace, name):
         raise ValueError("Plano inválido: fixture/casos.")
     spec = load_registry(workspace)[plan["dataset"]]
     validate_run_selection(destination, plan, spec)
+    if plan["dataset"] == olmocr.DATASET:
+        olmocr.verify_plan_inventory(plan, spec)
     if len({case["id"] for case in plan["cases"]}) != len(plan["cases"]):
         raise ValueError("IDs de casos duplicados.")
     for case in plan["cases"]:
         local_path(destination / "predictions", case["prediction"])
     if plan["evaluator"] != spec["evaluator"]:
         raise ValueError("A configuração do avaliador mudou desde a preparação.")
-    if plan["environment_lock_sha256"] != digest(workspace.root / "evaluation/uv.lock"):
+    lock_hash = plan["environment_lock_sha256"]
+    if (
+        check_lock
+        and plan["evaluator"] is not None
+        and lock_hash is not None
+        and lock_hash != digest(environment_lock(workspace, plan["dataset"]))
+    ):
         raise ValueError("O lock Python mudou desde a preparação.")
     references = run_reference_hashes(destination, plan)
     if plan["dataset"] == "omnidocbench" and not references:
@@ -177,17 +208,62 @@ def prediction_hashes(folder, plan):
     return {name: digest(local_path(folder, name)) for name in sorted(expected)}
 
 
-def freeze_predictions(destination, plan, origin):
+def _metadata_hashes(folder):
+    return {
+        path.relative_to(folder).as_posix(): digest(path)
+        for path in folder.rglob("*.metadata.json")
+    }
+
+
+def _check_inference(destination, plan, manifest, folder):
+    """Match each published file to the checkpoint recorded when its case finished."""
+    path = destination / "inference.json"
+    verify_seal(path)
+    if manifest.get("evidence", {}).get("inference.json") != digest(path):
+        raise ValueError("Evidência de inferência divergente do manifesto.")
+    evidence = read(path)
+    if evidence.get("plan_sha256") != manifest["plan_sha256"]:
+        raise ValueError("Inferência pertence a outro plano.")
+    if evidence.get("system_sha256") != digest(destination / "system.json"):
+        raise ValueError("Sistema da inferência alterado.")
+    rows = {row["id"]: row for row in evidence["cases"]}
+    if (
+        evidence["status"] != "ok"
+        or len(rows) != len(evidence["cases"])
+        or set(rows) != {case["id"] for case in plan["cases"]}
+    ):
+        raise ValueError("Inferência incompleta ou duplicada.")
+    expected_metadata = {}
+    for case in plan["cases"]:
+        row = rows[case["id"]]
+        if row["status"] != "ok":
+            raise ValueError("Inferência contém falhas.")
+        name = case["prediction"]
+        if not row.get("prediction_sha256") or row["prediction_sha256"] != manifest["files"].get(
+            name
+        ):
+            raise ValueError(f"Previsão divergente da inferência: {case['id']}")
+        if row.get("metadata_sha256") is not None:
+            expected_metadata[Path(name).with_suffix(".metadata.json").as_posix()] = row[
+                "metadata_sha256"
+            ]
+    if (
+        manifest.get("metadata", {}) != expected_metadata
+        or _metadata_hashes(folder) != expected_metadata
+    ):
+        raise ValueError("Metadados divergentes da inferência.")
+
+
+def freeze_predictions(destination, plan, origin, *, expected_hashes=None):
     hashes = prediction_hashes(destination / "predictions", plan)
     evidence = {
         name: digest(destination / name)
         for name in ("system.json", "inference.json", "timings.jsonl")
         if (destination / name).is_file()
     }
-    metadata = {
-        path.relative_to(destination / "predictions").as_posix(): digest(path)
-        for path in (destination / "predictions").rglob("*.metadata.json")
-    }
+    metadata = _metadata_hashes(destination / "predictions")
+    if expected_hashes is not None and (hashes != expected_hashes or metadata):
+        raise ValueError("Previsões alteradas durante a publicação da importação.")
     manifest = {
         "schema_version": 1,
         "plan_sha256": digest(destination / "plan.json"),
@@ -196,6 +272,8 @@ def freeze_predictions(destination, plan, origin):
         "evidence": evidence,
         "metadata": metadata,
     }
+    if origin["kind"] == "acessilia":
+        _check_inference(destination, plan, manifest, destination / "predictions")
     write(destination / "prediction-manifest.json", manifest)
     seal(destination / "prediction-manifest.json")
 
@@ -216,18 +294,10 @@ def validate_predictions(destination, plan):
     for name, expected in manifest.get("evidence", {}).items():
         if digest(local_path(destination, name)) != expected:
             raise ValueError(f"Evidência de inferência alterada: {name}")
-    for name, expected in manifest.get("metadata", {}).items():
-        if digest(local_path(destination / "predictions", name)) != expected:
-            raise ValueError(f"Metadados de inferência alterados: {name}")
     if origin == "acessilia":
-        verify_seal(destination / "inference.json")
-        evidence = read(destination / "inference.json")
-        ids = [row["id"] for row in evidence["cases"]]
-        expected = {case["id"] for case in plan["cases"]}
-        if evidence["status"] != "ok" or set(ids) != expected or len(ids) != len(expected):
-            raise ValueError("Inferência incompleta ou duplicada.")
-        if any(row["status"] != "ok" for row in evidence["cases"]):
-            raise ValueError("Inferência contém falhas.")
+        _check_inference(destination, plan, manifest, destination / "predictions")
+    elif manifest.get("metadata", {}) != _metadata_hashes(destination / "predictions"):
+        raise ValueError("Metadados de inferência alterados.")
     return hashes
 
 
@@ -249,7 +319,7 @@ def evaluation_binding(destination, plan, profile, *, source_hashes=None):
         "dataset": plan["dataset"],
         "dataset_revision": plan["dataset_revision"],
         "selection": plan.get("selection"),
-        "unit": "page" if plan["dataset"] == "omnidocbench" else "window",
+        "unit": "page" if single_page(plan["dataset"]) else "window",
         "window_size": plan["window_size"],
         "case_ids": sorted(case["id"] for case in plan["cases"]),
         "reference_sha256": sorted(plan["reference_sha256"].values()),
@@ -261,16 +331,203 @@ def evaluation_binding(destination, plan, profile, *, source_hashes=None):
     }
 
 
+def _check_cache(system):
+    if system.get("engine") == "structure":
+        return
+    if system.get("engine") != "pipeline" or system.get("cache") != ISOLATED_CORE_CACHE:
+        raise ValueError(
+            "Rodada sem garantia de isolamento do cache do Core. "
+            "Execute uma nova inferência e avaliação em outra rodada."
+        )
+
+
+def dataset_identity(plan):
+    payload = json.dumps(dataset_signature(plan), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _provenance(destination, manifest, plan):
+    origin = manifest["origin"]
+    kind = origin["kind"]
+    if kind == "imported":
+        provenance = origin.get("provenance") or {}
+        parents = provenance.get("manifests")
+        if (
+            provenance.get("source") not in ("external", "acessilia")
+            or not isinstance(parents, list)
+            or not all(isinstance(h, str) and re.fullmatch("[0-9a-f]{64}", h) for h in parents)
+            or (provenance["source"] == "acessilia" and not parents)
+        ):
+            raise ValueError(
+                "Importação sem proveniência verificável. Volte à origem ou execute uma nova inferência."
+            )
+        if provenance["source"] == "acessilia":
+            _check_cache(provenance)
+        # Only an original external import has no earlier plan to verify.
+        if parents and provenance.get("dataset_sha256") != dataset_identity(plan):
+            raise ValueError(
+                "Importação sem proveniência verificável do dataset. "
+                "Reimporte diretamente da rodada original."
+            )
+        return provenance
+    if kind != "acessilia":
+        raise ValueError("Origem inválida para migração. Para autoverificação execute smoke.")
+    system_path = destination / "system.json"
+    if not system_path.is_file() or manifest.get("evidence", {}).get("system.json") != digest(
+        system_path
+    ):
+        raise ValueError("Sistema da inferência ausente ou alterado. Execute uma nova inferência.")
+    system = read(system_path)
+    _check_cache(system)
+    return {
+        "source": "acessilia",
+        "engine": system["engine"],
+        "cache": system.get("cache"),
+        "commit": system.get("commit"),
+        "manifests": [],
+    }
+
+
+def require_isolated_core_cache(destination):
+    """Check sealed origin evidence even after successive imports."""
+    path = destination / "prediction-manifest.json"
+    verify_seal(path)
+    manifest = read(path)
+    if manifest["origin"]["kind"] != "selfcheck":
+        _provenance(destination, manifest, read(destination / "plan.json"))
+
+
+def dataset_signature(plan):
+    # Paths and run timestamps differ; content and exact case grouping must agree.
+    reference_hashes = plan["reference_sha256"]
+
+    def case_references(case, index):
+        return (
+            case.get("reference_index", index if plan["dataset"] == "omnidocbench" else None),
+            tuple(
+                reference_hashes.get(str(path), f"missing:{path}")
+                for path in case.get("references", [])
+            ),
+        )
+
+    return {
+        "dataset": plan["dataset"],
+        "revision": plan["dataset_revision"],
+        "fixture": plan["fixture"],
+        "unit": "page" if single_page(plan["dataset"]) else "window",
+        "window_size": plan["window_size"],
+        "selection": plan.get("selection"),
+        "cases": sorted(
+            (
+                case["id"],
+                case["prediction"],
+                tuple(plan["input_sha256"][p] for p in case["images"]),
+                case.get("document_id"),
+                (case.get("selection_group") or {}).get("category"),
+                case_references(case, index),
+            )
+            for index, case in enumerate(plan["cases"])
+        ),
+        "references": sorted(reference_hashes.values()),
+    }
+
+
+def _migration_plan(run, manifest, destination_plan):
+    path = run / "plan.json"
+    if not path.is_file():
+        raise ValueError("Plano original ausente. Preserve a rodada de origem completa.")
+    verify_seal(path)
+    if manifest.get("plan_sha256") != digest(path):
+        raise ValueError("Manifesto de previsões não pertence ao plano original.")
+    original = read(path)
+    if original.get("schema_version") != destination_plan["schema_version"]:
+        raise ValueError("Versão incompatível do plano original.")
+    if dataset_signature(original) != dataset_signature(destination_plan):
+        raise ValueError(
+            "Planos incompatíveis: dataset, revisão, casos, entradas ou referências diferem."
+        )
+    return original
+
+
+@contextmanager
+def prediction_lock(destination):
+    # Keep the same lock file used by existing predict processes.
+    with (destination / ".inference.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("Outra inferência ou importação está usando esta rodada.") from error
+        yield
+
+
 def import_predictions(workspace, name, source, label):
     destination, plan = load_plan(workspace, name)
+    with prediction_lock(destination):
+        _import_predictions(destination, plan, source, label)
+
+
+def _import_predictions(destination, plan, source, label):
     if plan["fixture"]:
         raise ValueError("Não importe previsões em uma autoverificação.")
-    prediction_hashes(source, plan)
+    source_manifest = None
+    provenance = {"source": "external", "manifests": []}
+    # A symlink can move predictions outside the run or point into another run.
+    # Inspect both parents, including renamed folders beside a sealed manifest.
+    parents = {source.absolute().parent.resolve(), source.resolve().parent}
+    for run in sorted(parents):
+        manifest = run / "prediction-manifest.json"
+        if manifest.is_file():
+            verify_seal(manifest)
+            candidate = read(manifest)
+            if source_manifest is not None and source_manifest != candidate:
+                raise ValueError("Manifestos de origem conflitantes no caminho de importação.")
+            source_manifest = candidate
+            original = _migration_plan(run, candidate, plan)
+            provenance = _provenance(run, candidate, original)
+            if candidate["origin"]["kind"] == "acessilia":
+                _check_inference(run, original, candidate, source)
+            # Derive the identity once from the sealed root plan, then carry it unchanged.
+            if not provenance["manifests"]:
+                provenance = {**provenance, "dataset_sha256": dataset_identity(original)}
+            provenance = {**provenance, "manifests": [*provenance["manifests"], digest(manifest)]}
+        elif any(
+            (run / marker).exists()
+            for marker in (
+                "plan.json",
+                "inference.json",
+                "system.json",
+                "timings.jsonl",
+                "prediction-manifest.json.sha256",
+            )
+        ):
+            raise ValueError(
+                "Rodada sem prediction-manifest.json. Restaure o manifesto original "
+                "ou execute uma nova inferência."
+            )
+    hashes = prediction_hashes(source, plan)
+    if source_manifest is not None and hashes != source_manifest["files"]:
+        raise ValueError("Previsões divergentes do manifesto original. Verifique a origem.")
     output = destination / "predictions"
     if output.exists():
         raise ValueError("Previsões já existem; prepare outra rodada.")
-    for case in plan["cases"]:
-        target = local_path(output, case["prediction"])
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(local_path(source, case["prediction"]), target)
-    freeze_predictions(destination, plan, {"kind": "imported", "label": label})
+    with tempfile.TemporaryDirectory(dir=destination) as temporary:
+        stage = Path(temporary) / "predictions"
+        for name, expected in hashes.items():
+            target = local_path(stage, name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(local_path(source, name), target)
+            if digest(target) != expected:
+                raise ValueError("Previsão alterada durante a importação.")
+            try:
+                with target.open(encoding="utf-8") as stream:
+                    while stream.read(65536):
+                        pass
+            except UnicodeDecodeError as error:
+                raise ValueError(f"Previsão com UTF-8 inválido: {name}") from error
+        stage.rename(output)
+    freeze_predictions(
+        destination,
+        plan,
+        {"kind": "imported", "label": label, "provenance": provenance},
+        expected_hashes=hashes,
+    )
