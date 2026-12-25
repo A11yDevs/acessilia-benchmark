@@ -439,6 +439,20 @@ def _case_quality_summary(destination, plan, artifacts, profile):
     return coverage, case_metrics, case_details, document_metrics
 
 
+def add_remote_cache(summary):
+    if (summary["system"] or {}).get("engine") == "structure":
+        observations = [case.get("remote_cache", {}) for case in summary["processing"]["cases"]]
+        policies = [item.get("requested_use_remote_cache") for item in observations]
+        hits = [item.get("cache_hit") for item in observations]
+        summary["runtime"]["remote_cache"] = {
+            "requested_use_remote_cache": policies[0] if len(set(policies)) == 1 else None,
+            "mixed_policy": True in policies and False in policies,
+            "hits": hits.count(True),
+            "misses": hits.count(False),
+            "unknown": hits.count(None),
+        }
+
+
 def quality_runtime(timings):
     seconds = sorted(row["seconds"] for row in timings)
     if not seconds:
@@ -516,21 +530,25 @@ def summarize(destination, plan, artifacts, metrics, profile, evaluation_binding
             "sample_by_layout": plan["selection"]["sample_by_layout"],
             "representativeness": plan["selection"]["representativeness"],
         }
-    summary["processing"] = processing_assessment(
-        destination,
-        plan,
-        origin["kind"],
-        formula_page_stems=_formula_page_stems(artifacts),
-    )
     summary["evaluator_diagnostics"] = {
         name: value for name, value in metrics.items() if name not in summary["metrics"]
     }
     if (destination / "system.json").is_file():
         summary["system"] = read(destination / "system.json")
     timing_path = destination / "timings.jsonl"
+    timings = None
     if timing_path.exists() and origin["kind"] == "acessilia":
         timings = [json.loads(line) for line in timing_path.read_text().splitlines()]
+    summary["processing"] = processing_assessment(
+        destination,
+        plan,
+        origin["kind"],
+        rows=timings if (summary.get("system") or {}).get("engine") == "structure" else None,
+        formula_page_stems=_formula_page_stems(artifacts),
+    )
+    if timings is not None:
         summary["runtime"] = quality_runtime(timings)
+        add_remote_cache(summary)
     worst = []
     observed = set()
     block_counts = {}
@@ -972,17 +990,7 @@ def summarize_runtime(destination, plan):
             "failures_by_kind": _failure_counts(rows),
         },
     }
-    if (summary["system"] or {}).get("engine") == "structure":
-        observations = [case.get("remote_cache", {}) for case in summary["processing"]["cases"]]
-        policies = [item.get("requested_use_remote_cache") for item in observations]
-        hits = [item.get("cache_hit") for item in observations]
-        summary["runtime"]["remote_cache"] = {
-            "requested_use_remote_cache": policies[0] if len(set(policies)) == 1 else None,
-            "mixed_policy": True in policies and False in policies,
-            "hits": hits.count(True),
-            "misses": hits.count(False),
-            "unknown": hits.count(None),
-        }
+    add_remote_cache(summary)
     artifacts = destination / "runtime-report"
     write(artifacts / "summary.json", summary)
     (artifacts / "report.md").write_text(

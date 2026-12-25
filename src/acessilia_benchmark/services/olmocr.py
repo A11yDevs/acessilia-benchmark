@@ -9,7 +9,12 @@ from pathlib import Path
 from ..core.olmocr import CANDIDATE, read_tests
 from ..io import digest, local_path, read, write
 from ..processes import run_logged
-from ..reporting import processing_assessment, quality_runtime, runtime_formula_cases
+from ..reporting import (
+    add_remote_cache,
+    processing_assessment,
+    quality_runtime,
+    runtime_formula_cases,
+)
 from .runtime import olmocr_python
 from .visualization import render_olmocr_html
 
@@ -150,6 +155,9 @@ def summarize(destination, plan, artifacts, tests, profile, binding):
     failed = artifacts / "failed-tests.jsonl"
     per_pdf = case_metrics(tests, read_tests(failed) if failed.is_file() else (), by_group)
     origin = binding["prediction_origin"]
+    timings = (
+        read(destination / "inference.json")["cases"] if origin["kind"] == "acessilia" else None
+    )
     summary = {
         "fixture": plan["fixture"],
         "profile": profile,
@@ -166,14 +174,16 @@ def summarize(destination, plan, artifacts, tests, profile, binding):
             destination,
             plan,
             origin["kind"],
+            rows=timings,
             formula_diagnostic_cases=runtime_formula_cases(destination, plan),
         ),
         "evaluation_status": "completed",
         "evaluation_binding": binding,
     }
-    if origin["kind"] == "acessilia":
+    if timings is not None:
         summary["system"] = read(destination / "system.json")
-        summary["runtime"] = quality_runtime(read(destination / "inference.json")["cases"])
+        summary["runtime"] = quality_runtime(timings)
+        add_remote_cache(summary)
     write(artifacts / "summary.json", summary)
     title = (
         "AUTOVERIFICAÇÃO DO olmOCR-Bench COM MARKDOWN SINTÉTICO — NÃO É SCORE DO ACESSILIA"

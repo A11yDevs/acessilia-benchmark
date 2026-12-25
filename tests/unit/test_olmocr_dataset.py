@@ -215,3 +215,91 @@ def test_stage_rejects_transient_source_edits(tmp_path, monkeypatch, edited):
     assert digest(pdf) == plan["input_sha256"][str(pdf)]
     assert digest(prediction) == hashes["a.md"]
     assert digest(ref) == plan["reference_sha256"][str(ref)]
+
+
+@pytest.mark.parametrize("profile", ["basic", "full"])
+@pytest.mark.parametrize(
+    "policy,hit,affected",
+    [
+        (True, False, set()),
+        (False, False, {"base", "candidate"}),
+        (True, True, {"candidate"}),
+        (True, None, {"candidate"}),
+    ],
+)
+def test_quality_comparison_reports_structure_cache(
+    workspace, monkeypatch, profile, policy, hit, affected
+):
+    from acessilia_benchmark.io import read
+    from acessilia_benchmark.services import comparison, olmocr
+
+    plan = {
+        "fixture": False,
+        "dataset": "olmocr-bench",
+        "dataset_revision": "r",
+        "unique_pages": 1,
+        "window_size": 1,
+        "evaluator": {},
+        "environment_lock_sha256": "lock",
+        "reference_sha256": {},
+        "input_sha256": {"a.pdf": "hash"},
+        "cases": [{"id": "a", "images": ["a.pdf"], "prediction": "a.md", "references": []}],
+    }
+    for name, requested, cached, seconds in (
+        ("base", True, False, 10),
+        ("candidate", policy, hit, 1),
+    ):
+        dst = workspace.run_dir(name)
+        metadata = dst / "predictions/a.metadata.json"
+        write(
+            metadata,
+            {
+                "technical_warnings": [],
+                "processing_diagnostics": {"pddl_formula_diagnostics": {}},
+                "structure_execution": {
+                    "requested_use_remote_cache": requested,
+                    "provenance": {"cache_hit": cached},
+                },
+            },
+        )
+        write(dst / "system.json", {"engine": "structure"})
+        write(
+            dst / "inference.json",
+            {
+                "cases": [
+                    {
+                        "id": "a",
+                        "pages": 1,
+                        "status": "ok",
+                        "metadata_sha256": digest(metadata),
+                        "seconds": seconds,
+                    }
+                ]
+            },
+        )
+        artifacts = dst / profile
+        artifacts.mkdir()
+        (artifacts / "evaluator.log").write_text(
+            "acessilia : Average Score: 100.0%\n  baseline : 100.0% (1/1 tests)\n"
+        )
+        olmocr.summarize(
+            dst,
+            plan,
+            artifacts,
+            {"a": ("a.pdf", "baseline")},
+            profile,
+            {"prediction_origin": {"kind": "acessilia"}},
+        )
+
+    def load(workspace, name, profile):
+        return plan, read(workspace.run_dir(name) / profile / "summary.json")
+
+    monkeypatch.setattr(comparison, "_load", load)
+    html = workspace.root / "compare.html"
+    result = comparison.compare(workspace, "base", "candidate", profile, html_output=html)
+    assert result["verdict"] == "no_regression"
+    assert result["runtime_deltas"]["total_seconds"] == -9
+    assert result["runtime"]["candidate"]["remote_cache"]["hits"] == int(hit is True)
+    assert set(result["cache_warnings"]) == affected
+    assert result["processing_review"] is bool(affected)
+    assert ("Cache remoto de structure" in html.read_text()) is bool(affected)

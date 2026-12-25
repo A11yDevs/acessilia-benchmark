@@ -489,26 +489,30 @@ def compare(
             "largest_regressions": [],
             "largest_improvements": [],
         }
-        result["cache_warnings"] = {}
-        for side, system in result["systems"].items():
-            if system.get("engine") == "structure":
-                other = "candidate" if side == "base" else "base"
-                cache = result["runtime"][side].get("remote_cache", {})
-                peer = result["runtime"][other].get("remote_cache", {})
-                warning = _remote_cache_warning(cache, peer.get("requested_use_remote_cache"))
-                if warning:
-                    result["processing_review"] = True
-                    result["cache_warnings"][side] = warning
-                continue
-            if system.get("engine") != "pipeline" or system.get("cache") != ISOLATED_CORE_CACHE:
-                result["processing_review"] = True
-                result["cache_warnings"][side] = (
-                    "Cache do Core legado ou sem isolamento comprovado. "
-                    "Os tempos podem incluir respostas reutilizadas. "
-                    "Repita a inferência antes de comparar desempenho."
-                )
         result["verdict"] = "runtime_only"
         result["scope"] = "Inclui tentativas, falhas e retomadas; não avalia qualidade."
+    result["cache_warnings"] = {}
+    for side, system in result["systems"].items():
+        if profile != "runtime" and (not system or not result["runtime"][side]):
+            continue
+        if system.get("engine") == "structure":
+            other = "candidate" if side == "base" else "base"
+            cache = result["runtime"][side].get("remote_cache", {})
+            peer = (result["runtime"][other] or {}).get("remote_cache", {})
+            warning = _remote_cache_warning(cache, peer.get("requested_use_remote_cache"))
+            if warning:
+                result["processing_review"] = True
+                result["cache_warnings"][side] = warning
+            continue
+        if profile == "runtime" and (
+            system.get("engine") != "pipeline" or system.get("cache") != ISOLATED_CORE_CACHE
+        ):
+            result["processing_review"] = True
+            result["cache_warnings"][side] = (
+                "Cache do Core legado ou sem isolamento comprovado. "
+                "Os tempos podem incluir respostas reutilizadas. "
+                "Repita a inferência antes de comparar desempenho."
+            )
     runs_root = (workspace.root / "runs").resolve()
     if output:
         output = output.expanduser().absolute()

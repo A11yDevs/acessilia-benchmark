@@ -434,7 +434,7 @@ def render_comparison_html(result):
         )
         + _pre(runtime)
         + "<p>Tempo e falhas são relatados separadamente das métricas de qualidade.</p>"
-        if result.get("profile") == "runtime"
+        if result.get("profile") == "runtime" or result.get("cache_warnings")
         else ""
     )
     global_chart = _aggregate_chart(globals_, tolerance)
