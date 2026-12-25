@@ -286,6 +286,28 @@ def _case_highlights(metrics, tolerance, limit=5):
     }
 
 
+def _remote_cache_warning(cache, other):
+    reasons = []
+    policy = cache.get("requested_use_remote_cache")
+    if cache.get("mixed_policy"):
+        reasons.append("políticas diferentes na mesma rodada")
+    elif not isinstance(policy, bool):
+        reasons.append("política desconhecida")
+    elif other is not None and other is not policy:
+        reasons.append("políticas diferentes entre rodadas")
+    if cache.get("hits"):
+        reasons.append(f"respostas reutilizadas = {cache['hits']}")
+    if cache.get("unknown"):
+        reasons.append("casos sem informação de reutilização")
+    if reasons:
+        return (
+            "Cache remoto de structure: "
+            + ", ".join(reasons)
+            + ". Revise os tempos antes de comparar."
+        )
+    return None
+
+
 def compare(
     workspace, base, candidate, profile="full", tolerance=0.0, output=None, html_output=None
 ):
@@ -470,6 +492,13 @@ def compare(
         result["cache_warnings"] = {}
         for side, system in result["systems"].items():
             if system.get("engine") == "structure":
+                other = "candidate" if side == "base" else "base"
+                cache = result["runtime"][side].get("remote_cache", {})
+                peer = result["runtime"][other].get("remote_cache", {})
+                warning = _remote_cache_warning(cache, peer.get("requested_use_remote_cache"))
+                if warning:
+                    result["processing_review"] = True
+                    result["cache_warnings"][side] = warning
                 continue
             if system.get("engine") != "pipeline" or system.get("cache") != ISOLATED_CORE_CACHE:
                 result["processing_review"] = True

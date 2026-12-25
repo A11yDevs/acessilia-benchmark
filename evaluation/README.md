@@ -461,6 +461,14 @@ isolamento do cache do Core, a comparação mantém os tempos para diagnóstico,
 marca `processing_review` e identifica a rodada afetada em `cache_warnings`
 e no HTML. Repita a inferência antes de tirar conclusões sobre desempenho.
 
+Para a engine `structure`, o resumo `runtime.remote_cache` registra a política
+solicitada e conta as respostas com e sem reutilização e as sem informação
+de cache nos casos concluídos com sucesso. Políticas divergentes, respostas
+reutilizadas ou evidências incompletas acionam `processing_review` e
+`--fail-on-processing-review`. Os deltas continuam disponíveis para diagnóstico.
+Para relatórios antigos, execute novamente `evaluate --profile runtime` em
+cada rodada para recuperar os dados dos metadados selados.
+
 O CI cobre `prepare`, `import-predictions`, `evaluate` e `compare` com dados,
 referências e previsões versionados e um avaliador determinístico de teste. Essa
 prova offline não baixa datasets, chama serviços, executa inferência real ou

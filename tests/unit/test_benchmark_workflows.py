@@ -615,7 +615,7 @@ def test_migration_preserves_sealed_predictions(workspace, dataset_factory, monk
         ("pipeline", None, True),
         (None, None, True),
         ("pipeline", ISOLATED_CORE_CACHE, False),
-        ("structure", None, False),
+        ("structure", None, True),
     ],
 )
 def test_runtime_cache_warning(workspace, partial, engine, cache, warn):
@@ -634,7 +634,7 @@ def test_runtime_cache_warning(workspace, partial, engine, cache, warn):
     result = comparison.compare(workspace, "recover", "other", "runtime", html_output=html)
     assert result["verdict"] == "runtime_only"
     assert set(result["cache_warnings"]) == ({"candidate"} if warn else set())
-    assert ("Cache do Core legado" in html.read_text()) is warn
+    assert ("Cache do Core legado" in html.read_text()) is (warn and engine != "structure")
     if warn:
         assert result["processing_review"] is True
 
@@ -946,3 +946,80 @@ def test_import_rechecks_published_files_before_sealing(
         import_predictions(workspace, "new", workspace.run_dir("root") / "predictions", "migration")
     assert not (dst / "prediction-manifest.json").exists()
     assert not (dst / "prediction-manifest.json.sha256").exists()
+
+
+@pytest.mark.parametrize(
+    "policies,hits,warnings",
+    [
+        ((True, True), (False, False), set()),
+        ((False, False), (False, False), {"base", "candidate"}),
+        ((True, True), (False, True), {"candidate"}),
+        ((True, True), (None, False), {"candidate"}),
+        ((True, False), (False, False), {"candidate"}),
+        ((None, None), (False, False), {"candidate"}),
+    ],
+)
+def test_structure_runtime_cache_gate(workspace, partial, monkeypatch, policies, hits, warnings):
+    from acessilia_benchmark import cli
+
+    for name, requested, responses in [
+        ("base", (True, True), (False, False)),
+        ("candidate", policies, hits),
+    ]:
+        prepare(workspace, "omnidocbench", name, workspace.data, 2, 42)
+        observations = iter(zip(requested, responses, strict=True))
+
+        def generate(command, log, observations=observations, **kwargs):
+            policy, hit = next(observations)
+            target = Path(command[command.index("--output") + 1])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("generated")
+            write(
+                target.with_suffix(".metadata.json"),
+                {
+                    "technical_warnings": [],
+                    "processing_diagnostics": {"pddl_formula_diagnostics": {}},
+                    "structure_execution": {
+                        "requested_use_remote_cache": policy,
+                        "provenance": {"cache_hit": hit},
+                    },
+                },
+            )
+            return ProcessResult(0, 2, False)
+
+        monkeypatch.setattr(inference, "run_logged", generate)
+        inference.predict(
+            workspace, name, workspace.root, None, engine="structure", provider="docling"
+        )
+    html = workspace.root / "compare.html"
+    result = comparison.compare(workspace, "base", "candidate", "runtime", html_output=html)
+    assert result["runtime"]["candidate"]["remote_cache"] == {
+        "requested_use_remote_cache": policies[0] if policies[0] == policies[1] else None,
+        "mixed_policy": policies[0] != policies[1],
+        "hits": hits.count(True),
+        "misses": hits.count(False),
+        "unknown": hits.count(None),
+    }
+    assert set(result["cache_warnings"]) == warnings
+    assert result["processing_review"] is bool(warnings)
+    assert ("Cache remoto de structure" in html.read_text()) is bool(warnings)
+    monkeypatch.setattr(cli.Workspace, "discover", lambda: workspace)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "bench",
+            "compare",
+            "base",
+            "candidate",
+            "--profile",
+            "runtime",
+            "--fail-on-processing-review",
+        ],
+    )
+    if warnings:
+        with pytest.raises(SystemExit) as exit_info:
+            cli.main()
+        assert exit_info.value.code == 1
+    else:
+        cli.main()

@@ -1,5 +1,6 @@
 """Normalize metric results and build quantitative and qualitative reports."""
 
+import hashlib
 import json
 import math
 import os
@@ -35,9 +36,10 @@ def processing_assessment(
                 raise ValueError(f"Metadados de inferência ausentes: {case['id']}")
             cases.append({"id": case["id"], "status": "unknown"})
             continue
-        if row is not None and digest(path) != row.get("metadata_sha256"):
+        content = path.read_bytes()
+        if row is not None and hashlib.sha256(content).hexdigest() != row.get("metadata_sha256"):
             raise ValueError(f"Metadados de inferência alterados: {case['id']}")
-        metadata = read(path)
+        metadata = json.loads(content.decode("utf-8"))
         warnings = metadata.get("technical_warnings")
         valid_warnings = isinstance(warnings, list) and all(
             isinstance(item, str) for item in warnings
@@ -106,6 +108,15 @@ def processing_assessment(
                 "diagnostics": diagnostics if isinstance(diagnostics, dict) else None,
             }
         )
+        execution = metadata.get("structure_execution")
+        if row is not None and isinstance(execution, dict):
+            policy = execution.get("requested_use_remote_cache")
+            provenance = execution.get("provenance")
+            hit = provenance.get("cache_hit") if isinstance(provenance, dict) else None
+            cases[-1]["remote_cache"] = {
+                "requested_use_remote_cache": policy if isinstance(policy, bool) else None,
+                "cache_hit": hit if isinstance(hit, bool) else None,
+            }
     status = (
         "unknown"
         if len(cases) != len(plan["cases"]) or any(c["status"] == "unknown" for c in cases)
@@ -961,6 +972,17 @@ def summarize_runtime(destination, plan):
             "failures_by_kind": _failure_counts(rows),
         },
     }
+    if (summary["system"] or {}).get("engine") == "structure":
+        observations = [case.get("remote_cache", {}) for case in summary["processing"]["cases"]]
+        policies = [item.get("requested_use_remote_cache") for item in observations]
+        hits = [item.get("cache_hit") for item in observations]
+        summary["runtime"]["remote_cache"] = {
+            "requested_use_remote_cache": policies[0] if len(set(policies)) == 1 else None,
+            "mixed_policy": True in policies and False in policies,
+            "hits": hits.count(True),
+            "misses": hits.count(False),
+            "unknown": hits.count(None),
+        }
     artifacts = destination / "runtime-report"
     write(artifacts / "summary.json", summary)
     (artifacts / "report.md").write_text(
