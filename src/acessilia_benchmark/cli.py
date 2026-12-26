@@ -205,8 +205,6 @@ def main():
                 window_size=args.window_size,
             )
         elif args.action == "predict":
-            if args.timeout <= 0:
-                raise ValueError("--timeout deve ser positivo.")
             predict(
                 workspace,
                 args.run,

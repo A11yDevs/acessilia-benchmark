@@ -9,6 +9,7 @@ from ..core.olmocr import DATASET as OLMOCR_DATASET
 from ..core.runs import prepare, single_page
 from ..core.selection import parse_selection_manifest, selection_cases, validate_selection_options
 from ..core.workspace import Workspace
+from ..processes import validate_timeout
 from .doctor import resolve_python
 from .evaluation import evaluate
 from .inference import predict
@@ -51,8 +52,10 @@ def run_dataset(
         raise ValueError("Perfil inválido.")
     if spec["evaluator"] is None and profile != "runtime":
         raise ValueError("Dataset sem referências; use --profile runtime ou auto.")
-    if limit < 0 or timeout <= 0 or evaluation_timeout <= 0:
-        raise ValueError("Limite deve ser >= 0 e timeouts devem ser positivos.")
+    if limit < 0:
+        raise ValueError("Limite deve ser >= 0.")
+    validate_timeout(timeout)
+    validate_timeout(evaluation_timeout)
     if offline and not skip_setup and profile != "runtime":
         raise ValueError("--offline requer --skip-setup e ambientes previamente preparados.")
     name = name or f"{dataset}-{datetime.now(UTC):%Y%m%dT%H%M%S}-{uuid4().hex[:8]}"

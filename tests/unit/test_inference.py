@@ -6,9 +6,19 @@ import pytest
 
 from acessilia_benchmark.core.runs import prepare, validate_predictions
 from acessilia_benchmark.io import read
-from acessilia_benchmark.processes import ProcessResult
+from acessilia_benchmark.processes import ProcessResult, run_logged
 from acessilia_benchmark.services import inference
 from acessilia_benchmark.services.toolbox import ToolboxSettings
+
+
+@pytest.mark.parametrize("timeout", [float("nan"), float("inf"), float("-inf"), 0])
+def test_invalid_timeout_precedes_plan_and_process_creation(workspace, tmp_path, timeout):
+    with pytest.raises(ValueError, match="positivo e finito"):
+        inference.predict(workspace, "missing", tmp_path, None, timeout=timeout)
+    log = tmp_path / "process.log"
+    with pytest.raises(ValueError, match="positivo e finito"):
+        run_logged(["unused"], log, timeout=timeout)
+    assert not log.exists()
 
 
 def _mock_toolbox(monkeypatch, *, ok=True):

@@ -12,7 +12,7 @@ from ..core.olmocr import DATASET as OLMOCR_DATASET
 from ..core.runs import evaluation_binding, load_plan, validate_predictions
 from ..core.workspace import Workspace
 from ..io import digest, read, seal, write
-from ..processes import run_logged
+from ..processes import run_logged, validate_timeout
 from ..reporting import summarize, summarize_runtime
 from . import olmocr
 from .render_tools import environment as render_environment
@@ -66,8 +66,7 @@ def config_for(destination, plan, profile):
 def evaluate(workspace: Workspace, name, profile="auto", timeout: float = 1800):
     if profile not in {"auto", "basic", "full", "runtime"}:
         raise ValueError("Perfil inválido; use auto, basic, full ou runtime.")
-    if not 0 < timeout < float("inf"):
-        raise ValueError("Timeout deve ser positivo e finito.")
+    validate_timeout(timeout)
     destination, plan = load_plan(workspace, name, check_lock=profile != "runtime")
     if profile == "auto":
         profile = "full" if plan["evaluator"] else "runtime"

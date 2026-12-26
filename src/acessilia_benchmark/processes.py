@@ -19,6 +19,11 @@ def git(repo: Path, *arguments: str) -> str:
     return subprocess.check_output(["git", "-C", str(repo), *arguments], text=True).strip()
 
 
+def validate_timeout(timeout: float) -> None:
+    if not 0 < timeout < float("inf"):
+        raise ValueError("Timeout deve ser positivo e finito.")
+
+
 def run_logged(
     command: list[str],
     log: Path,
@@ -27,8 +32,7 @@ def run_logged(
     cwd: Path | None = None,
     env: dict[str, str] | None = None,
 ) -> ProcessResult:
-    if timeout <= 0:
-        raise ValueError("Timeout deve ser positivo.")
+    validate_timeout(timeout)
     log.parent.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
     with log.open("w", encoding="utf-8") as stream:

@@ -81,6 +81,14 @@ def test_invalid_options_stop_before_side_effects(workspace, steps, kwargs):
     assert not steps
 
 
+@pytest.mark.parametrize("option", ["timeout", "evaluation_timeout"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_nonfinite_timeouts_stop_before_setup(workspace, steps, option, value):
+    with pytest.raises(ValueError, match="positivo e finito"):
+        pipeline.run_dataset(workspace, "omnidocbench", Path("/core"), **{option: value})
+    assert not steps
+
+
 def test_unlabelled_auto_uses_runtime(workspace, steps, monkeypatch):
     monkeypatch.setattr(
         pipeline,

@@ -11,7 +11,7 @@ from ..core.olmocr import DATASET as OLMOCR_DATASET
 from ..core.runs import ISOLATED_CORE_CACHE, freeze_predictions, load_plan, prediction_lock
 from ..core.workspace import Workspace
 from ..io import digest, local_path, read, seal, verify_seal, write
-from ..processes import git, run_logged
+from ..processes import git, run_logged, validate_timeout
 from ..reporting import summarize_runtime
 from .doctor import resolve_python
 from .toolbox import check_toolbox, read_toolbox_settings
@@ -28,6 +28,7 @@ def predict(
     provider: str | None = None,
     resume: bool = False,
 ) -> None:
+    validate_timeout(timeout)
     destination, _ = load_plan(workspace, name)
     with prediction_lock(destination):
         _predict(workspace, name, repo, python, timeout, engine, provider, resume)
@@ -38,8 +39,7 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
         raise ValueError("Provider explícito requer --engine structure.")
     if engine == "structure" and not provider:
         raise ValueError("Engine structure requer --provider.")
-    if timeout <= 0:
-        raise ValueError("Timeout deve ser positivo.")
+
     destination, plan = load_plan(workspace, name)
     if engine == "structure" and any(len(case["images"]) != 1 for case in plan["cases"]):
         raise ValueError("Engine structure requer casos de uma página; prepare --window-size 1.")
