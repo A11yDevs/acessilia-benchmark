@@ -20,6 +20,17 @@ EVALUATION_TIMEOUT=${EVALUATION_TIMEOUT:-7200}
 cd "$ACESSILIA_BENCHMARK_WORKSPACE"
 # Never interpolate RUN into shell source. Validate before probing its directory.
 [[ "$RUN" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$ ]] || { echo 'Invalid RUN' >&2; exit 1; }
+uv run --no-sync python - "$TIMEOUT" "$EVALUATION_TIMEOUT" <<'PYTHON'
+import sys
+from acessilia_benchmark.processes import validate_timeout
+
+for name, value in zip(("TIMEOUT", "EVALUATION_TIMEOUT"), sys.argv[1:], strict=True):
+    try:
+        validate_timeout(float(value))
+    except ValueError:
+        raise SystemExit(f"{name} deve ser um número positivo e finito.") from None
+PYTHON
+
 bench=(uv run --no-sync acessilia-benchmark)
 options=(--engine "$ENGINE")
 [[ -z "${PROVIDER:-}" ]] || options+=(--provider "$PROVIDER")
