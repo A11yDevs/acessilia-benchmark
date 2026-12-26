@@ -1,5 +1,6 @@
 """Stage frozen predictions for the Ai2 evaluator and read its official results."""
 
+import hashlib
 import json
 import re
 import shutil
@@ -7,6 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 from ..core.olmocr import CANDIDATE, read_tests
+from ..core.runs import inference_evidence
 from ..io import digest, local_path, read, write
 from ..processes import run_logged
 from ..reporting import (
@@ -155,9 +157,12 @@ def summarize(destination, plan, artifacts, tests, profile, binding):
     failed = artifacts / "failed-tests.jsonl"
     per_pdf = case_metrics(tests, read_tests(failed) if failed.is_file() else (), by_group)
     origin = binding["prediction_origin"]
-    timings = (
-        read(destination / "inference.json")["cases"] if origin["kind"] == "acessilia" else None
-    )
+    timings = None
+    if origin["kind"] == "acessilia":
+        manifest = (destination / "prediction-manifest.json").read_bytes()
+        if hashlib.sha256(manifest).hexdigest() != binding["prediction_manifest_sha256"]:
+            raise ValueError("Manifesto de previsões alterado durante a avaliação Ai2.")
+        timings = inference_evidence(destination, json.loads(manifest))["cases"]
     summary = {
         "fixture": plan["fixture"],
         "profile": profile,

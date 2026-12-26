@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from acessilia_benchmark.core.olmocr import pdf_cases, read_tests
-from acessilia_benchmark.io import digest, write
+from acessilia_benchmark.io import digest, read, seal, write
 from acessilia_benchmark.services.olmocr import group_counts, parse_official_summary, stage_inputs
 
 
@@ -217,6 +217,45 @@ def test_stage_rejects_transient_source_edits(tmp_path, monkeypatch, edited):
     assert digest(ref) == plan["reference_sha256"][str(ref)]
 
 
+def _bind_inference(dst):
+    evidence = dst / "inference.json"
+    seal(evidence)
+    timings = dst / "timings.jsonl"
+    timings.write_text("".join(json.dumps(row) + "\n" for row in read(evidence)["cases"]))
+    manifest = dst / "prediction-manifest.json"
+    origin = {"kind": "acessilia"}
+    write(
+        manifest, {"origin": origin, "evidence": {p.name: digest(p) for p in (evidence, timings)}}
+    )
+    seal(manifest)
+    return {"prediction_origin": origin, "prediction_manifest_sha256": digest(manifest)}
+
+
+@pytest.mark.parametrize("profile", ["basic", "full"])
+@pytest.mark.parametrize("change", ["inference", "resealed", "manifest"])
+def test_ai2_summary_rejects_timing_changes_after_validation(tmp_path, profile, change):
+    from acessilia_benchmark.services import olmocr
+
+    path = tmp_path / "inference.json"
+    write(path, {"cases": [{"id": "a", "seconds": 10}]})
+    binding = _bind_inference(tmp_path)
+    artifacts = tmp_path / profile
+    artifacts.mkdir()
+    (artifacts / "evaluator.log").write_text(
+        "acessilia : Average Score: 100.0%\n  baseline : 100.0% (1/1 tests)\n"
+    )
+    write(path, {"cases": [{"id": "a", "seconds": 0.01}]})
+    if change == "resealed":
+        seal(path)
+    elif change == "manifest":
+        _bind_inference(tmp_path)
+    with pytest.raises(
+        ValueError, match="integridade|divergente do manifesto|Manifesto de previsões"
+    ):
+        olmocr.summarize(tmp_path, {}, artifacts, {"a": ("a.pdf", "baseline")}, profile, binding)
+    assert not (artifacts / "summary.json").exists()
+
+
 @pytest.mark.parametrize("profile", ["basic", "full"])
 @pytest.mark.parametrize(
     "policy,hit,affected",
@@ -230,7 +269,6 @@ def test_stage_rejects_transient_source_edits(tmp_path, monkeypatch, edited):
 def test_quality_comparison_reports_structure_cache(
     workspace, monkeypatch, profile, policy, hit, affected
 ):
-    from acessilia_benchmark.io import read
     from acessilia_benchmark.services import comparison, olmocr
 
     plan = {
@@ -288,7 +326,7 @@ def test_quality_comparison_reports_structure_cache(
             artifacts,
             {"a": ("a.pdf", "baseline")},
             profile,
-            {"prediction_origin": {"kind": "acessilia"}},
+            _bind_inference(dst),
         )
 
     def load(workspace, name, profile):
