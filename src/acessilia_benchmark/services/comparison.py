@@ -8,8 +8,10 @@ from pathlib import PurePosixPath
 from ..core.olmocr import DATASET as OLMOCR_DATASET
 from ..core.runs import (
     ISOLATED_CORE_CACHE,
+    bound_manifest,
     dataset_signature,
     evaluation_binding,
+    inference_system,
     load_plan,
     require_isolated_core_cache,
     single_page,
@@ -59,12 +61,11 @@ def _load(workspace, name, profile):
             raise ValueError("Relatório runtime desatualizado.")
         if summary["plan_sha256"] != digest(destination / "plan.json"):
             raise ValueError("Relatório pertence a outro plano.")
-        if evidence.get("system_sha256") != digest(destination / "system.json"):
-            raise ValueError("Sistema alterado após inferência.")
+        if summary.get("system") != inference_system(destination, evidence.get("system_sha256")):
+            raise ValueError("Sistema do relatório divergente da inferência.")
         timings = [
             json.loads(line) for line in (destination / "timings.jsonl").read_text().splitlines()
         ]
-        summary["system"] = read(destination / "system.json")
         if timings != evidence["cases"]:
             raise ValueError("Tempos divergentes da inferência.")
     else:
@@ -89,6 +90,10 @@ def _load(workspace, name, profile):
                 "Avaliação não está vinculada ao plano, referências e manifesto desta rodada; "
                 "prepare uma nova rodada e reavalie as previsões."
             )
+        if binding["prediction_origin"]["kind"] == "acessilia":
+            hashes = bound_manifest(destination, binding)["evidence"]
+            if summary.get("system") != inference_system(destination, hashes["system.json"]):
+                raise ValueError("Sistema do relatório divergente da inferência.")
         summary["evaluator_runtime"] = execution.get("runtime_versions")
         if execution["predictions_sha256"] != prediction_hashes:
             raise ValueError("Avaliação pertence a outras previsões.")

@@ -86,6 +86,8 @@ def evaluated(
             "table": {"TEDS": {"ALL": teds}},
         },
     }
+    if system is not None:
+        summary["system"] = system
     if document_metrics is not None:
         summary["document_metrics"] = document_metrics
     write(artifacts / "summary.json", summary)
@@ -545,6 +547,28 @@ def test_quality_rejects_legacy_inference_cache(workspace, dataset_factory, lega
     prepare(workspace, "omnidocbench", "replay", workspace.data, 0, 42)
     with pytest.raises(ValueError, match="nova inferência"):
         import_predictions(workspace, "replay", workspace.run_dir(legacy[0]) / "predictions", "old")
+
+
+def test_compare_rejects_resealed_report_with_wrong_engine(workspace, dataset_factory):
+    dataset_factory()
+    artifacts = evaluated(workspace, "candidate", system={"engine": "structure"})
+    summary = read(artifacts / "summary.json")
+    summary["system"]["engine"] = "pipeline"
+    write(artifacts / "summary.json", summary)
+    seal(artifacts / "summary.json")
+    execution = read(artifacts / "execution.json")
+    execution["artifacts_sha256"]["summary.json"] = digest(artifacts / "summary.json")
+    write(artifacts / "execution.json", execution)
+    seal(artifacts / "execution.json")
+    with pytest.raises(ValueError, match="Sistema do relatório divergente"):
+        comparison.compare(workspace, "candidate", "candidate", "basic")
+
+
+def test_runtime_rejects_changed_system(workspace, partial):
+    dst, plan, _ = partial
+    write(dst / "system.json", {"engine": "structure"})
+    with pytest.raises(ValueError, match="Sistema alterado"):
+        inference.summarize_runtime(dst, plan)
 
 
 def test_quality_accepts_isolated_pipeline_and_structure(workspace, dataset_factory):

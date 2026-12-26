@@ -219,21 +219,26 @@ def test_stage_rejects_transient_source_edits(tmp_path, monkeypatch, edited):
 
 def _bind_inference(dst):
     evidence = dst / "inference.json"
+    system = dst / "system.json"
+    if not system.exists():
+        write(system, {"engine": "structure"})
+    write(evidence, {**read(evidence), "system_sha256": digest(system)})
     seal(evidence)
     timings = dst / "timings.jsonl"
     timings.write_text("".join(json.dumps(row) + "\n" for row in read(evidence)["cases"]))
     manifest = dst / "prediction-manifest.json"
     origin = {"kind": "acessilia"}
     write(
-        manifest, {"origin": origin, "evidence": {p.name: digest(p) for p in (evidence, timings)}}
+        manifest,
+        {"origin": origin, "evidence": {p.name: digest(p) for p in (evidence, timings, system)}},
     )
     seal(manifest)
     return {"prediction_origin": origin, "prediction_manifest_sha256": digest(manifest)}
 
 
 @pytest.mark.parametrize("profile", ["basic", "full"])
-@pytest.mark.parametrize("change", ["inference", "resealed", "manifest"])
-def test_ai2_summary_rejects_timing_changes_after_validation(tmp_path, profile, change):
+@pytest.mark.parametrize("change", ["inference", "resealed", "manifest", "system"])
+def test_ai2_summary_rejects_evidence_changes_after_validation(tmp_path, profile, change):
     from acessilia_benchmark.services import olmocr
 
     path = tmp_path / "inference.json"
@@ -244,13 +249,17 @@ def test_ai2_summary_rejects_timing_changes_after_validation(tmp_path, profile, 
     (artifacts / "evaluator.log").write_text(
         "acessilia : Average Score: 100.0%\n  baseline : 100.0% (1/1 tests)\n"
     )
-    write(path, {"cases": [{"id": "a", "seconds": 0.01}]})
+    if change == "system":
+        write(tmp_path / "system.json", {"engine": "pipeline"})
+    else:
+        write(path, {"cases": [{"id": "a", "seconds": 0.01}]})
     if change == "resealed":
         seal(path)
     elif change == "manifest":
         _bind_inference(tmp_path)
     with pytest.raises(
-        ValueError, match="integridade|divergente do manifesto|Manifesto de previsões"
+        ValueError,
+        match="Sistema alterado|integridade|divergente do manifesto|Manifesto de previsões",
     ):
         olmocr.summarize(tmp_path, {}, artifacts, {"a": ("a.pdf", "baseline")}, profile, binding)
     assert not (artifacts / "summary.json").exists()

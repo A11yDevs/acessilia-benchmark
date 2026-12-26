@@ -10,7 +10,7 @@ from statistics import mean
 from urllib.parse import quote
 
 from .core import dr_selection, olmocr
-from .core.runs import inference_evidence, run_reference_hashes
+from .core.runs import bound_manifest, inference_evidence, inference_system, run_reference_hashes
 from .core.scoring import dr_formula_scored_as_text, overall_details, unit_score
 from .io import digest, local_path, read, write
 from .services.visualization import render_evaluation_html
@@ -473,7 +473,10 @@ def quality_runtime(timings):
 
 def summarize(destination, plan, artifacts, metrics, profile, evaluation_binding=None):
     manifest_path = destination / "prediction-manifest.json"
-    manifest = read(manifest_path) if manifest_path.is_file() else {}
+    if evaluation_binding is not None:
+        manifest = bound_manifest(destination, evaluation_binding)
+    else:
+        manifest = read(manifest_path) if manifest_path.is_file() else {}
     origin = manifest.get("origin", {"kind": "unknown"})
     aggregation = overall_details(metrics, plan["dataset"], profile, artifacts, plan["cases"])
     overall = aggregation["value"]
@@ -534,13 +537,11 @@ def summarize(destination, plan, artifacts, metrics, profile, evaluation_binding
     summary["evaluator_diagnostics"] = {
         name: value for name, value in metrics.items() if name not in summary["metrics"]
     }
-    if (destination / "system.json").is_file():
-        summary["system"] = read(destination / "system.json")
-    timings = (
-        inference_evidence(destination, manifest)["cases"]
-        if origin["kind"] == "acessilia"
-        else None
-    )
+    timings = None
+    if origin["kind"] == "acessilia":
+        evidence = inference_evidence(destination, manifest)
+        summary["system"] = inference_system(destination, evidence.get("system_sha256"))
+        timings = evidence["cases"]
     summary["processing"] = processing_assessment(
         destination,
         plan,
@@ -955,9 +956,7 @@ def summarize_runtime(destination, plan):
         "quality_metrics": None,
         "quality_reason": "Perfil de execução sem avaliação de referências.",
         "status": evidence["status"],
-        "system": read(destination / "system.json")
-        if (destination / "system.json").is_file()
-        else None,
+        "system": inference_system(destination, evidence.get("system_sha256")),
         "plan_sha256": digest(destination / "plan.json"),
         "inference_sha256": digest(evidence_path),
         "processing": processing_assessment(

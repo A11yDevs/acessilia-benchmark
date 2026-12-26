@@ -215,6 +215,21 @@ def _metadata_hashes(folder):
     }
 
 
+def bound_manifest(destination, binding):
+    raw = (destination / "prediction-manifest.json").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != binding["prediction_manifest_sha256"]:
+        raise ValueError("Manifesto de previsões alterado durante a avaliação.")
+    return json.loads(raw)
+
+
+def inference_system(destination, expected_sha256):
+    """Parse only the system bytes recorded by the inference checkpoint."""
+    raw = (destination / "system.json").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise ValueError("Sistema alterado após inferência.")
+    return json.loads(raw)
+
+
 def inference_evidence(destination, manifest):
     """Read the exact bytes bound to the manifest and check the ordered timing rows."""
     path = destination / "inference.json"

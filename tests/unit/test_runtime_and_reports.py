@@ -152,7 +152,7 @@ def _write_report_evidence(destination, plan, *, reported_seconds=1):
         "pages": plan["unique_pages"],
     }
     evidence = destination / "inference.json"
-    write(evidence, {"cases": [row]})
+    write(evidence, {"cases": [row], "system_sha256": digest(destination / "system.json")})
     seal(evidence)
     timings = destination / "timings.jsonl"
     timings.write_text(json.dumps({**row, "seconds": reported_seconds}) + "\n")
@@ -163,6 +163,21 @@ def _write_report_evidence(destination, plan, *, reported_seconds=1):
             "evidence": {p.name: digest(p) for p in (evidence, timings)},
         },
     )
+
+
+@pytest.mark.parametrize("profile", ["basic", "full"])
+def test_quality_summary_rejects_changed_system(tmp_path, profile):
+    plan = {
+        "fixture": False,
+        "dataset": "omnidocbench",
+        "cases": [{"id": "a", "prediction": "a.md"}],
+        "unique_pages": 1,
+    }
+    _write_report_evidence(tmp_path, plan)
+    write(tmp_path / "system.json", {"engine": "structure"})
+    with pytest.raises(ValueError, match="Sistema alterado"):
+        summarize(tmp_path, plan, tmp_path, {}, profile)
+    assert not (tmp_path / "summary.json").exists()
 
 
 def test_formula_pages_require_core_formula_diagnostics_to_claim_clean_processing(tmp_path):
