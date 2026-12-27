@@ -399,18 +399,18 @@ def test_prepare_rejects_transient_inventory_edits(
     assert not workspace.run_dir("edited").exists()
 
 
-@pytest.mark.parametrize("change", ["missing", "hash_only", "swapped", "extra", "valid_subset"])
-def test_load_plan_checks_exact_olmocr_coverage(workspace, pin_olmocr_inventory, change):
+@pytest.fixture
+def olmocr_workspace(workspace, pin_olmocr_inventory):
     from acessilia_benchmark.core.olmocr import DATASET
-    from acessilia_benchmark.core.runs import load_plan, prepare
 
     root = workspace.data / DATASET / "fixture"
     bench = root / "bench_data"
     (bench / "pdfs").mkdir(parents=True)
     for stem in ("a", "b", "c"):
-        (bench / f"pdfs/{stem}.pdf").write_bytes(stem.encode())
+        (bench / "pdfs" / stem).mkdir()
+        (bench / f"pdfs/{stem}/page.pdf").write_bytes(stem.encode())
         for group in ("math", "tables"):
-            row = {"id": f"{stem}-{group}", "pdf": f"{stem}.pdf", "page": 1}
+            row = {"id": f"{stem}-{group}", "pdf": f"{stem}/page.pdf", "page": 1}
             (bench / f"{stem}-{group}.jsonl").write_text(json.dumps(row))
     spec = pin_olmocr_inventory(
         root,
@@ -424,6 +424,16 @@ def test_load_plan_checks_exact_olmocr_coverage(workspace, pin_olmocr_inventory,
         {"schema_version": 1, "datasets": {DATASET: spec}},
     )
     (workspace.root / "evaluation/olmocr-requirements.txt").write_text("fixture")
+    return workspace
+
+
+@pytest.mark.parametrize("change", ["missing", "hash_only", "swapped", "extra", "valid_subset"])
+def test_load_plan_checks_exact_olmocr_coverage(olmocr_workspace, change):
+    from acessilia_benchmark.core.olmocr import DATASET
+    from acessilia_benchmark.core.runs import load_plan, prepare
+
+    workspace = olmocr_workspace
+    bench = workspace.data / DATASET / "fixture/bench_data"
     dst, plan = prepare(workspace, DATASET, "legacy", workspace.data, 2, 42)
     first, second = [case["references"] for case in plan["cases"]]
     hashes = plan["reference_sha256"]
@@ -445,3 +455,43 @@ def test_load_plan_checks_exact_olmocr_coverage(workspace, pin_olmocr_inventory,
     seal(dst / "plan.json")
     with pytest.raises(ValueError, match="Cobertura.*olmOCR"):
         load_plan(workspace, "legacy")
+
+
+@pytest.mark.parametrize(
+    "change", ["missing_group", "replacement", "reordered", "wrong_seed", "negative_limit"]
+)
+def test_load_plan_rejects_noncanonical_pdf_selection(olmocr_workspace, change):
+    from acessilia_benchmark.core.olmocr import DATASET
+    from acessilia_benchmark.core.runs import load_plan, prepare
+
+    workspace = olmocr_workspace
+    dst, plan = prepare(workspace, DATASET, "legacy", workspace.data, 0, 42)
+    if change in ("missing_group", "replacement"):
+        # Drop a category together with its evidence, as an incomplete inventory would.
+        removed = plan["cases"].pop(-1 if change == "missing_group" else 0)
+        for path in removed["references"]:
+            del plan["reference_sha256"][path]
+        del plan["input_sha256"][removed["images"][0]]
+        plan["windows"] = plan["unique_pages"] = 2
+        if change == "replacement":
+            plan["limit"] = 2
+    elif change == "reordered":
+        plan["cases"].reverse()
+    elif change == "wrong_seed":
+        plan["seed"] = 17
+    else:
+        plan["limit"] = -1
+    write(dst / "plan.json", plan)
+    seal(dst / "plan.json")
+    with pytest.raises(ValueError, match="Seleção.*olmOCR"):
+        load_plan(workspace, "legacy")
+
+
+@pytest.mark.parametrize("limit", [0, 1, 5])
+def test_load_plan_accepts_seeded_pdf_selection(olmocr_workspace, limit):
+    from acessilia_benchmark.core.olmocr import DATASET
+    from acessilia_benchmark.core.runs import load_plan, prepare
+
+    workspace = olmocr_workspace
+    _, plan = prepare(workspace, DATASET, "valid", workspace.data, limit, 17)
+    assert load_plan(workspace, "valid")[1] == plan

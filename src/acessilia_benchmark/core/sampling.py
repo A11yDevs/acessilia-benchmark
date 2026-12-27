@@ -1,12 +1,12 @@
 """Deterministic stratified page and window selection."""
 
-import hashlib
-from collections import defaultdict, deque
+from collections import defaultdict
 from pathlib import Path
 
 from ..io import read
 from . import olmocr
 from .catalog import load_registry
+from .stratification import stratified_cases
 from .workspace import Workspace
 
 
@@ -70,16 +70,4 @@ def ordered_cases(workspace: Workspace, dataset, data_dir, seed, window_size=2):
                         ],
                     }
                 )
-    queues = []
-    for group in sorted(
-        groups, key=lambda name: hashlib.sha256(f"{seed}:{name}".encode()).hexdigest()
-    ):
-        entries = sorted(
-            groups[group],
-            key=lambda case: hashlib.sha256(f"{seed}:{case['id']}".encode()).hexdigest(),
-        )
-        queues.append(deque(entries))
-    while any(queues):
-        for queue in queues:
-            if queue:
-                yield queue.popleft()
+    yield from stratified_cases(groups, seed)

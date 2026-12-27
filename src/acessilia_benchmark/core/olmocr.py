@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 
 from ..io import local_path, read
 from .catalog import MANIFEST, check_inventory
+from .stratification import stratified_cases
 
 DATASET = "olmocr-bench"
 REQUIREMENTS = "evaluation/olmocr-requirements.txt"
@@ -45,15 +46,19 @@ def verify_plan_inventory(plan, spec):
             if inventory.get(relative) != checksum:
                 raise ValueError("Arquivo do plano divergente do inventário canônico olmOCR.")
 
-    canonical = {case["id"]: case for _, case in _pdf_cases(snapshot, inventory)}
+    seed, limit = plan.get("seed"), plan.get("limit")
+    if type(seed) is not int or type(limit) is not int or limit < 0:
+        raise ValueError("Seleção olmOCR com semente ou limite inválido.")
+    groups = defaultdict(list)
+    for group, case in _pdf_cases(snapshot, inventory):
+        groups[group].append(case)
+    selected = list(stratified_cases(groups, seed))[: limit or None]
+    if [c["id"] for c in plan["cases"]] != [c["id"] for c in selected]:
+        raise ValueError("Seleção de PDFs olmOCR divergente. Prepare uma nova rodada.")
+
     inputs, references = set(), set()
-    for case in plan["cases"]:
-        expected = canonical.get(case["id"])
-        if (
-            not expected
-            or case["images"] != expected["images"]
-            or case.get("references") != expected["references"]
-        ):
+    for case, expected in zip(plan["cases"], selected, strict=True):
+        if case["images"] != expected["images"] or case.get("references") != expected["references"]:
             raise ValueError(
                 f"Cobertura olmOCR divergente para {case['id']}. Prepare uma nova rodada."
             )
