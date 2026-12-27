@@ -166,6 +166,16 @@ def parse_official_summary(output):
     return 100 * rate, by_group
 
 
+def _markdown_prediction_label(origin):
+    label = " ".join((origin.get("label") or "").split()) or origin["kind"]
+    # A longer delimiter keeps every backtick literal. Padding separates
+    # delimiters from backticks at either end of the label.
+    longest = max(map(len, re.findall(r"`+", label)), default=0)
+    delimiter = "`" * (longest + 1)
+    padding = " " if longest else ""
+    return f"{delimiter}{padding}{label}{padding}{delimiter}"
+
+
 def summarize(destination, plan, artifacts, tests, profile, binding):
     score, by_group = parse_official_summary(
         (artifacts / "evaluator.log").read_text(encoding="utf-8")
@@ -213,7 +223,7 @@ def summarize(destination, plan, artifacts, tests, profile, binding):
     lines = [
         f"# {title}",
         "",
-        f"{len(plan['cases'])} PDFs · perfil `{profile}` · previsões `{origin.get('label', origin['kind'])}`",
+        f"{len(plan['cases'])} PDFs · perfil `{profile}` · previsões {_markdown_prediction_label(origin)}",
         f"Revisão do dataset `{plan['dataset_revision']}`.",
         "",
         f"**Score oficial da Ai2: {score:.1f}%**. Média das taxas de aprovação por grupo.",

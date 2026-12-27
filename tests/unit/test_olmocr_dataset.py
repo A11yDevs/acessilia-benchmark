@@ -179,6 +179,43 @@ def test_olmocr_report_titles_identify_selfchecks(tmp_path, fixture):
             assert report.index("NÃO É SCORE DO ACESSILIA") < report.index("Score oficial da Ai2")
 
 
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [
+        ("Modelo A", "`Modelo A`"),
+        (
+            "Modelo `A`\n\n## Rodada de controle\n\nVersão 2",
+            "`` Modelo `A` ## Rodada de controle Versão 2 ``",
+        ),
+        ("``A``", "``` ``A`` ```"),
+        ("A\r\n# B\r[link](url)\u2028<em>C</em>", "`A # B [link](url) <em>C</em>`"),
+        ("  \n ", "`imported`"),
+    ],
+)
+def test_imported_label_is_one_markdown_code_span(tmp_path, label, expected):
+    from acessilia_benchmark.services.olmocr import summarize
+
+    plan = {
+        "fixture": False,
+        "dataset": "olmocr-bench",
+        "dataset_revision": "r",
+        "unique_pages": 1,
+        "cases": [{"id": "a", "references": []}],
+    }
+    binding = {"prediction_origin": {"kind": "imported", "label": label}}
+    (tmp_path / "evaluator.log").write_text(
+        "acessilia : Average Score: 100.0%\n  baseline : 100.0% (1/1 tests)\n",
+        encoding="utf-8",
+    )
+    summarize(tmp_path, plan, tmp_path, {"a": ("a.pdf", "baseline")}, "basic", binding)
+    lines = (tmp_path / "report.md").read_text(encoding="utf-8").splitlines()
+    assert lines[2].endswith(f"previsões {expected}")
+    assert lines[3].startswith("Revisão do dataset")
+    summary = read(tmp_path / "summary.json")
+    assert summary["prediction_origin"]["label"] == label
+    assert summary["overall"] == 100.0
+
+
 def test_pinned_inventory_rejects_rehashed_annotations(workspace):
     import hashlib
 
