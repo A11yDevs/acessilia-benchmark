@@ -55,6 +55,7 @@ def prepare(
     if destination.exists():
         raise ValueError("Rodada já existe; escolha outro nome para preservar os resultados.")
     if dataset == olmocr.DATASET:
+        olmocr.validate_seed(seed)
         limit = olmocr.normalize_limit(limit)
     if selection_file:
         validate_selection_options(dataset, limit, seed, window_size, fixture=fixture)

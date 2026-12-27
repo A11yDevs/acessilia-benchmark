@@ -548,3 +548,32 @@ def test_invalid_limits_are_not_unlimited(olmocr_workspace, limit):
     seal(dst / "plan.json")
     with pytest.raises(ValueError, match="limite"):
         load_plan(w, "legacy")
+
+
+@pytest.mark.parametrize("seed", [None, "42", False, True, 42.0])
+def test_olmocr_rejects_non_integer_seed_on_prepare_and_load(olmocr_workspace, seed):
+    from acessilia_benchmark.core.olmocr import DATASET
+    from acessilia_benchmark.core.runs import load_plan, prepare
+
+    w = olmocr_workspace
+    with pytest.raises(ValueError, match="semente inválida"):
+        prepare(w, DATASET, "invalid", w.data, 2, seed)
+    assert not w.run_dir("invalid").exists()
+
+    dst, plan = prepare(w, DATASET, "legacy", w.data, 2, 42)
+    plan["seed"] = seed
+    write(dst / "plan.json", plan)
+    seal(dst / "plan.json")
+    with pytest.raises(ValueError, match="semente inválida"):
+        load_plan(w, "legacy")
+
+
+@pytest.mark.parametrize("seed", [0, -1])
+def test_olmocr_preserves_integer_seed(olmocr_workspace, seed):
+    from acessilia_benchmark.core.olmocr import DATASET
+    from acessilia_benchmark.core.runs import load_plan, prepare
+
+    w = olmocr_workspace
+    _, plan = prepare(w, DATASET, "valid", w.data, 2, seed)
+    assert plan["seed"] == seed
+    assert load_plan(w, "valid")[1] == plan

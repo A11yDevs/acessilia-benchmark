@@ -36,6 +36,11 @@ def _inventory(snapshot, spec):
     return {PurePosixPath(row["path"]): row["sha256"] for row in files}
 
 
+def validate_seed(seed):
+    if type(seed) is not int:
+        raise ValueError("Seleção olmOCR com semente inválida.")
+
+
 def normalize_limit(limit):
     if limit is None:
         return 0
@@ -55,8 +60,7 @@ def verify_plan_inventory(plan, spec):
                 raise ValueError("Arquivo do plano divergente do inventário canônico olmOCR.")
 
     seed = plan.get("seed")
-    if type(seed) is not int:
-        raise ValueError("Seleção olmOCR com semente inválida.")
+    validate_seed(seed)
     limit = plan["limit"]
     groups = defaultdict(list)
     for group, case in _pdf_cases(snapshot, inventory):
