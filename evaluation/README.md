@@ -471,6 +471,12 @@ Só a tentativa final bem-sucedida de cada caso possui metadados de cache.
 As tentativas anteriores entram em `unknown`, inclusive quando a comparação
 recalcula a contagem de relatórios antigos com base nos tempos selados.
 
+Antes de iniciar o subprocesso, o Benchmark registra a tentativa em disco.
+Uma interrupção por Ctrl+C preserva o tempo medido até a interrupção. Se o
+processo terminar sem salvar o resultado, a retomada conta a tentativa como
+falha e mantém apenas o tempo já registrado. Para `structure`, nos dois casos
+a tentativa interrompida entra em `unknown`.
+
 Por exemplo, se um caso expirar após 10 segundos e a retomada terminar em
 2 segundos com `cache_hit=false`, o total será de 12 segundos, com um `miss`
 e uma tentativa desconhecida. Quando há tempos de inferência, políticas

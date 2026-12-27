@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 from pathlib import Path
+from time import monotonic
 
 from ..adapters import acessilia
 from ..core.olmocr import DATASET as OLMOCR_DATASET
@@ -144,6 +145,9 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
         previous = {row["id"]: row for row in rows}
         if len(previous) != len(rows) or not previous.keys() <= {c["id"] for c in plan["cases"]}:
             raise ValueError("Casos de inferência inválidos.")
+        # A hard stop may have bypassed the final checkpoint.
+        for row in rows:
+            _mark_interrupted(row)
         for case in plan["cases"]:
             row = previous.get(case["id"], {})
             if row.get("status") == "ok":
@@ -219,7 +223,25 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
                 command += ["--provider", provider]
             target.unlink(missing_ok=True)
             target.with_suffix(".metadata.json").unlink(missing_ok=True)
-            result = run_logged(command, log, timeout=timeout, env=environment)
+            prior = previous.get(case["id"], {})
+            row = {
+                "id": case["id"],
+                "pages": len(case["images"]),
+                "status": "running",
+                "seconds": prior.get("seconds", 0),
+                "attempts": prior.get("attempts", 0) + 1,
+                "failed_attempts": prior.get("failed_attempts", 0),
+                "failure_kinds": _accumulate_failure_kinds(prior, None),
+            }
+            previous[case["id"]] = row
+            evidence["cases"] = list(previous.values())
+            checkpoint()
+            started = monotonic()
+            try:
+                result = run_logged(command, log, timeout=timeout, env=environment)
+            except BaseException:
+                row["seconds"] += monotonic() - started
+                raise
             status = (
                 "timeout"
                 if result.timed_out
@@ -230,29 +252,21 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
             if status != "ok":
                 target.unlink(missing_ok=True)
                 target.with_suffix(".metadata.json").unlink(missing_ok=True)
-            row = {
-                "id": case["id"],
-                "pages": len(case["images"]),
-                "status": status,
-                "returncode": result.returncode,
-                "seconds": previous.get(case["id"], {}).get("seconds", 0) + result.seconds,
-                "attempts": previous.get(case["id"], {}).get("attempts", 0) + 1,
-                "failed_attempts": previous.get(case["id"], {}).get("failed_attempts", 0)
-                + int(status != "ok"),
-                "failure_kind": _classify_failure(log, result.timed_out)
-                if status != "ok"
-                else None,
-                "failure_kinds": _accumulate_failure_kinds(
-                    previous.get(case["id"], {}),
-                    _classify_failure(log, result.timed_out) if status != "ok" else None,
-                ),
-                "prediction_sha256": digest(target) if status == "ok" else None,
-                "metadata_sha256": digest(target.with_suffix(".metadata.json"))
-                if status == "ok" and target.with_suffix(".metadata.json").is_file()
-                else None,
-            }
-            previous[case["id"]] = row
-            evidence["cases"] = list(previous.values())
+            failure = _classify_failure(log, result.timed_out) if status != "ok" else None
+            row.update(
+                {
+                    "status": status,
+                    "returncode": result.returncode,
+                    "seconds": row["seconds"] + result.seconds,
+                    "failed_attempts": row["failed_attempts"] + int(status != "ok"),
+                    "failure_kind": failure,
+                    "failure_kinds": _accumulate_failure_kinds(row, failure),
+                    "prediction_sha256": digest(target) if status == "ok" else None,
+                    "metadata_sha256": digest(target.with_suffix(".metadata.json"))
+                    if status == "ok" and target.with_suffix(".metadata.json").is_file()
+                    else None,
+                }
+            )
             checkpoint()
             print(f"{status}: {case['id']} ({result.seconds:.1f}s)", flush=True)
         load_plan(workspace, name)
@@ -260,6 +274,8 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
             case["status"] == "ok" for case in evidence["cases"]
         )
     finally:
+        for row in evidence["cases"]:
+            _mark_interrupted(row)
         evidence["status"] = "ok" if completed else "failed"
         checkpoint()
         summarize_runtime(destination, plan)
@@ -268,6 +284,19 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
             "Inferência incompleta; consulte inference.json e logs. Não será pontuada."
         )
     freeze_predictions(destination, plan, {"kind": "acessilia", "label": system["commit"]})
+
+
+def _mark_interrupted(row):
+    if row["status"] == "running":
+        row.update(
+            status="failed",
+            returncode=None,
+            failed_attempts=row["failed_attempts"] + 1,
+            failure_kind="process_failed",
+            failure_kinds=_accumulate_failure_kinds(row, "process_failed"),
+            prediction_sha256=None,
+            metadata_sha256=None,
+        )
 
 
 def _classify_failure(log: Path, timed_out: bool) -> str:

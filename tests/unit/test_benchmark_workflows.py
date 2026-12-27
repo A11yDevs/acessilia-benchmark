@@ -1070,11 +1070,23 @@ def test_structure_runtime_cache_gate(workspace, partial, monkeypatch, policies,
         cli.main()
 
 
-def test_structure_resume_warns_for_timeout_without_cache_evidence(workspace, partial, monkeypatch):
+@pytest.mark.parametrize("mode", ["timeout", "keyboard-interrupt", "hard-stop"])
+def test_structure_resume_warns_for_attempt_without_cache_evidence(
+    workspace, partial, monkeypatch, mode
+):
+    interrupt = mode != "timeout"
+    pending = {}
+    clock = iter([0, 10, 12])
+    monkeypatch.setattr(inference, "monotonic", lambda: next(clock))
     outcomes = iter([ProcessResult(124, 10, True), ProcessResult(0, 2, False)])
 
     def generate(command, log, **kwargs):
         result = next(outcomes)
+        if result.timed_out and interrupt:
+            for name in ("inference.json", "inference.json.sha256", "timings.jsonl"):
+                pending[name] = (dst / name).read_bytes()
+            assert json.loads(pending["inference.json"])["cases"][0]["status"] == "running"
+            raise KeyboardInterrupt
         if not result.timed_out:
             target = Path(command[command.index("--output") + 1])
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -1095,12 +1107,26 @@ def test_structure_resume_warns_for_timeout_without_cache_evidence(workspace, pa
     monkeypatch.setattr(inference, "run_logged", generate)
     dst, _ = prepare(workspace, "omnidocbench", "retry", workspace.data, 1, 42)
     args = dict(engine="structure", provider="docling")
-    with pytest.raises(ValueError, match="incompleta"):
+    with pytest.raises(
+        KeyboardInterrupt if interrupt else ValueError, match=None if interrupt else "incompleta"
+    ):
         inference.predict(workspace, "retry", workspace.root, None, **args)
+    if interrupt:
+        partial_report = read(dst / "runtime-report/summary.json")["runtime"]
+        assert partial_report["remote_cache"]["unknown"] == 1
+        assert partial_report["total_seconds"] == 10
+    if mode == "hard-stop":
+        # Restore the sealed checkpoint as if the process could not run finally.
+        for name, content in pending.items():
+            (dst / name).write_bytes(content)
     inference.predict(workspace, "retry", workspace.root, None, resume=True, **args)
     report = dst / "runtime-report/summary.json"
     summary = read(report)
-    assert summary["runtime"]["total_seconds"] == 12
+    assert summary["runtime"]["inference_calls"] == 2
+    assert summary["runtime"]["failed_calls"] == 1
+    assert summary["runtime"]["total_seconds"] == (2 if mode == "hard-stop" else 12)
+    if interrupt:
+        assert summary["runtime"]["failures_by_kind"]["process_failed"] == 1
     cache = summary["runtime"]["remote_cache"]
     assert cache["misses"] == cache["unknown"] == 1
     # A sealed report from before retry accounting should still warn.
