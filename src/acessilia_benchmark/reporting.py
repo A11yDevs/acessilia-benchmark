@@ -1032,11 +1032,9 @@ def runtime_formula_cases(destination, plan):
         formulas = set()
         for filename, expected in references.items():
             path = Path(filename)
-            if digest(path) != expected:
-                raise ValueError(f"Referência alterada: {path}")
             formulas.update(
                 Path(row["pdf"]).with_suffix("").as_posix()
-                for row in olmocr.read_tests(path)
+                for row in olmocr.read_tests(path, expected_sha256=expected)
                 if row["type"] == "math"
             )
         return {

@@ -577,3 +577,30 @@ def test_olmocr_preserves_integer_seed(olmocr_workspace, seed):
     _, plan = prepare(w, DATASET, "valid", w.data, 2, seed)
     assert plan["seed"] == seed
     assert load_plan(w, "valid")[1] == plan
+
+
+def test_formula_diagnostics_verify_the_bytes_parsed(tmp_path, monkeypatch):
+    from acessilia_benchmark import reporting
+
+    path = tmp_path / "math.jsonl"
+    original = json.dumps({"pdf": "math/a.pdf", "type": "math"}).encode()
+    path.write_bytes(original)
+    plan = {
+        "dataset": "olmocr-bench",
+        "reference_sha256": {str(path): digest(path)},
+        "cases": [{"id": "math/a", "references": [str(path)]}],
+    }
+    assert reporting.runtime_formula_cases(tmp_path, plan) == {"math/a"}
+    read_rows = reporting.olmocr.read_tests
+
+    def transient_edit(filename, **kwargs):
+        path.write_bytes(original.replace(b'"math"', b'"table"'))
+        try:
+            yield from read_rows(filename, **kwargs)
+        finally:
+            path.write_bytes(original)
+
+    monkeypatch.setattr(reporting.olmocr, "read_tests", transient_edit)
+    with pytest.raises(ValueError, match="Anotações Ai2 divergentes"):
+        reporting.runtime_formula_cases(tmp_path, plan)
+    assert path.read_bytes() == original
