@@ -1,5 +1,6 @@
 """Stage frozen predictions for the Ai2 evaluator and read its official results."""
 
+import html
 import json
 import re
 import shutil
@@ -17,7 +18,7 @@ from ..reporting import (
     runtime_formula_cases,
 )
 from .runtime import olmocr_python
-from .visualization import render_olmocr_html
+from .visualization import olmocr_processing_lines, render_olmocr_html
 
 
 def stage_inputs(destination, plan, stage, prediction_hashes):
@@ -208,6 +209,10 @@ def summarize(destination, plan, artifacts, tests, profile, binding):
         lines.append(
             f"| {group} | {row['passed']} | {row['tests']} | {row['passed'] / row['tests']:.1%} |"
         )
+    lines += ["", "## Processamento e cache", ""]
+    for line in olmocr_processing_lines(summary):
+        escaped = re.sub(r"([\\*\[\]`])", r"\\\1", html.escape(" ".join(line.splitlines())))
+        lines.append(f"- {escaped}")
     lines += ["", "[Saída do avaliador oficial](evaluator.log)"]
     if failed.is_file():
         lines += ["", "[Testes que falharam](failed-tests.jsonl)"]

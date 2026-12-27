@@ -112,6 +112,7 @@ def test_olmocr_report_titles_identify_selfchecks(tmp_path, fixture):
         assert ("AUTOVERIFICAÇÃO" in report) == fixture
         assert ("NÃO É SCORE DO ACESSILIA" in report) == fixture
         assert ("Avaliação oficial do olmOCR-Bench" in report) != fixture
+        assert "not_available" in report
         if fixture:
             assert report.index("NÃO É SCORE DO ACESSILIA") < report.index("Score oficial da Ai2")
 
@@ -294,7 +295,7 @@ def test_quality_comparison_reports_structure_cache(
         write(
             metadata,
             {
-                "technical_warnings": [],
+                "technical_warnings": ["provider <indisponível>"] if cached else [],
                 "processing_diagnostics": {"pddl_formula_diagnostics": {}},
                 "structure_execution": {
                     "requested_use_remote_cache": requested,
@@ -330,6 +331,18 @@ def test_quality_comparison_reports_structure_cache(
             profile,
             _bind_inference(dst),
         )
+
+        for suffix in ("md", "html"):
+            report = (artifacts / f"report.{suffix}").read_text()
+            assert "100.0%" in report
+            assert f"hits={int(cached is True)}" in report
+            assert f"desconhecidas={int(cached is None)}" in report
+            if cached:
+                assert "reported_warnings" in report
+                assert "provider &lt;indisponível&gt;" in report
+                assert "a: " in report
+            else:
+                assert "no_reported_warnings" in report
 
     def load(workspace, name, profile):
         return plan, read(workspace.run_dir(name) / profile / "summary.json")

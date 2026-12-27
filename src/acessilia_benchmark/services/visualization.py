@@ -398,6 +398,23 @@ def render_evaluation_html(summary, plan):
     return _page(heading, body)
 
 
+def olmocr_processing_lines(summary):
+    processing = summary["processing"]
+    yield f"Estado: {processing['status']}"
+    cache = summary.get("runtime", {}).get("remote_cache")
+    if cache:
+        yield (
+            f"Cache remoto de structure: hits={cache['hits']}, misses={cache['misses']}, "
+            f"tentativas desconhecidas={cache['unknown']}, "
+            f"uso solicitado={cache['requested_use_remote_cache']}, "
+            f"políticas mistas={cache['mixed_policy']}"
+        )
+    for case in processing["cases"]:
+        messages = [*(case.get("warnings") or []), *case.get("signals", [])]
+        if messages or case["status"] == "unknown":
+            yield f"{case['id']}: " + " · ".join(messages or [case["status"]])
+
+
 def render_olmocr_html(summary, plan, title):
     origin = summary["prediction_origin"]
     rows = [
@@ -415,6 +432,8 @@ perfil {_text(summary["profile"])} · previsões {_text(origin.get("label", orig
 <h2>Score oficial da Ai2</h2>
 <p>{summary["overall"]:.1f}% · média das taxas de aprovação por grupo</p>
 {_table(("Grupo", "Aprovados", "Total", "Taxa"), rows)}
+<h2>Processamento e cache</h2>
+<ul>{"".join(f"<li>{_text(line)}</li>" for line in olmocr_processing_lines(summary))}</ul>
 <p><a href="evaluator.log">Saída do avaliador oficial</a> {details}</p>"""
     return _page(title, body)
 
