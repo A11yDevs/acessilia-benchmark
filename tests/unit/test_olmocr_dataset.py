@@ -77,6 +77,50 @@ def test_rejects_failed_candidate_and_report_with_wrong_macro_average():
             parse_official_summary(f"acessilia : Average Score: {score}\n{counts}")
 
 
+@pytest.mark.parametrize(
+    "statuses",
+    [
+        (),
+        ("FAILED (errors)", "100.0%"),
+        ("100.0%", "FAILED (errors)"),
+        ("100.0%", "100.0%"),
+        ("100.0%", "0.0%"),
+        ("100.0% FAILED (errors)",),
+        ("100.04%",),
+        ("100.1%",),
+    ],
+)
+def test_rejects_invalid_candidate_summary_before_reporting(tmp_path, statuses):
+    from acessilia_benchmark.services.olmocr import summarize
+
+    headers = "".join(f"acessilia : Average Score: {status}\n" for status in statuses)
+    (tmp_path / "evaluator.log").write_text(
+        headers + "  baseline : 100.0% (1/1 tests)\n", encoding="utf-8"
+    )
+    plan = {
+        "fixture": False,
+        "dataset": "olmocr-bench",
+        "dataset_revision": "r",
+        "unique_pages": 1,
+        "cases": [{"id": "a", "references": []}],
+    }
+    binding = {"prediction_origin": {"kind": "imported"}}
+    with pytest.raises(ValueError, match="oficial"):
+        summarize(tmp_path, plan, tmp_path, {"a": ("a.pdf", "baseline")}, "basic", binding)
+    assert not (tmp_path / "summary.json").exists()
+    assert not (tmp_path / "report.html").exists()
+
+
+def test_candidate_summary_ignores_other_scores_and_accepts_zero():
+    log = (
+        "  Average Score: 50.0% (95% CI: [0.0%, 100.0%]) over 1 tests.\n"
+        "other : Average Score: FAILED (errors)\n"
+        "acessilia            : Average Score: 0.0% ± 0.0% (average of per-JSONL scores)\r\n"
+        "  baseline : 0.0% (0/1 tests)\r\n"
+    )
+    assert parse_official_summary(log)[0] == 0.0
+
+
 @pytest.mark.parametrize("percentage", ["0.0%", "999.0%", "...%", "NaN%", "100.0"])
 def test_rejects_invalid_group_percentage_even_with_correct_average(percentage):
     log = (

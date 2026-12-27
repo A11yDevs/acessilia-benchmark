@@ -129,10 +129,21 @@ def command_for(workspace, spec, stage, artifacts):
 
 
 def parse_official_summary(output):
-    score = re.search(rf"^{CANDIDATE}\s+: Average Score: (\d+(?:\.\d+)?)%", output, re.M)
+    # Count all candidate headers before parsing the score, including FAILED.
+    headers = re.findall(
+        rf"^[ \t]*{re.escape(CANDIDATE)}[ \t]*:[ \t]*Average Score:([^\n]*)", output, re.M
+    )
+    if len(headers) != 1:
+        raise ValueError(f"Esperado um único resumo oficial para {CANDIDATE}.")
+    score = re.fullmatch(
+        r"([0-9]+\.[0-9])%(?: ± [0-9]+\.[0-9]%)?(?: \(average of per-JSONL scores\))?",
+        headers[0].strip(),
+    )
+    if not score or not 0 <= float(score[1]) <= 100:
+        raise ValueError(f"Score oficial inválido para {CANDIDATE}.")
     # Capture malformed percentages too, so a bad group cannot silently disappear.
     counts = re.findall(r"^ +([\w.]+) *: *([^()\r\n]*) \((\d+)/(\d+) tests\)", output, re.M)
-    if not score or not counts:
+    if not counts:
         raise ValueError("Resumo oficial sem score válido ou com cobertura divergente do plano.")
     by_group = {}
     for group, percentage, passed_text, total_text in counts:
