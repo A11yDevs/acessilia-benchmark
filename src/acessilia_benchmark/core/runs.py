@@ -54,6 +54,8 @@ def prepare(
     destination = workspace.run_dir(name)
     if destination.exists():
         raise ValueError("Rodada já existe; escolha outro nome para preservar os resultados.")
+    if dataset == olmocr.DATASET:
+        limit = olmocr.normalize_limit(limit)
     if selection_file:
         validate_selection_options(dataset, limit, seed, window_size, fixture=fixture)
     spec = load_registry(workspace)[dataset]
@@ -172,6 +174,10 @@ def load_plan(workspace: Workspace, name, *, check_lock=True):
     spec = load_registry(workspace)[plan["dataset"]]
     validate_run_selection(destination, plan, spec)
     if plan["dataset"] == olmocr.DATASET:
+        if "limit" not in plan:
+            raise ValueError("Seleção olmOCR sem limite declarado.")
+        # Preserve the sealed legacy file while exposing the same limit as new plans.
+        plan["limit"] = olmocr.normalize_limit(plan["limit"])
         olmocr.verify_plan_inventory(plan, spec)
     if len({case["id"] for case in plan["cases"]}) != len(plan["cases"]):
         raise ValueError("IDs de casos duplicados.")

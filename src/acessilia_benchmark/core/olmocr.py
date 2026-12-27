@@ -36,6 +36,14 @@ def _inventory(snapshot, spec):
     return {PurePosixPath(row["path"]): row["sha256"] for row in files}
 
 
+def normalize_limit(limit):
+    if limit is None:
+        return 0
+    if type(limit) is not int or limit < 0:
+        raise ValueError("Seleção olmOCR com limite inválido.")
+    return limit
+
+
 def verify_plan_inventory(plan, spec):
     """Check both file authenticity and coverage, including legacy sealed plans."""
     snapshot = Path(plan["snapshot"])
@@ -46,9 +54,10 @@ def verify_plan_inventory(plan, spec):
             if inventory.get(relative) != checksum:
                 raise ValueError("Arquivo do plano divergente do inventário canônico olmOCR.")
 
-    seed, limit = plan.get("seed"), plan.get("limit")
-    if type(seed) is not int or type(limit) is not int or limit < 0:
-        raise ValueError("Seleção olmOCR com semente ou limite inválido.")
+    seed = plan.get("seed")
+    if type(seed) is not int:
+        raise ValueError("Seleção olmOCR com semente inválida.")
+    limit = plan["limit"]
     groups = defaultdict(list)
     for group, case in _pdf_cases(snapshot, inventory):
         groups[group].append(case)

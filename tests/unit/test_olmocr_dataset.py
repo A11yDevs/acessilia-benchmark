@@ -458,7 +458,8 @@ def test_load_plan_checks_exact_olmocr_coverage(olmocr_workspace, change):
 
 
 @pytest.mark.parametrize(
-    "change", ["missing_group", "replacement", "reordered", "wrong_seed", "negative_limit"]
+    "change",
+    ["missing_group", "replacement", "reordered", "wrong_seed", "negative_limit", "missing_limit"],
 )
 def test_load_plan_rejects_noncanonical_pdf_selection(olmocr_workspace, change):
     from acessilia_benchmark.core.olmocr import DATASET
@@ -477,6 +478,8 @@ def test_load_plan_rejects_noncanonical_pdf_selection(olmocr_workspace, change):
             plan["limit"] = 2
     elif change == "reordered":
         plan["cases"].reverse()
+    elif change == "missing_limit":
+        del plan["limit"]
     elif change == "wrong_seed":
         plan["seed"] = 17
     else:
@@ -495,3 +498,53 @@ def test_load_plan_accepts_seeded_pdf_selection(olmocr_workspace, limit):
     workspace = olmocr_workspace
     _, plan = prepare(workspace, DATASET, "valid", workspace.data, limit, 17)
     assert load_plan(workspace, "valid")[1] == plan
+
+
+def test_prepare_none_matches_unlimited_selection(olmocr_workspace):
+    from acessilia_benchmark.core.olmocr import DATASET
+    from acessilia_benchmark.core.runs import load_plan, prepare
+
+    w = olmocr_workspace
+    dst, plan = prepare(w, DATASET, "none", w.data, None, 42)
+    _, unlimited = prepare(w, DATASET, "zero", w.data, 0, 42)
+    assert read(dst / "plan.json")["limit"] == 0
+    assert load_plan(w, "none")[1] == plan
+    assert plan["cases"] == unlimited["cases"]
+    assert len(plan["cases"]) == 3
+
+
+@pytest.mark.parametrize("original_limit", [0, 1])
+def test_legacy_null_limit_requires_full_selection(olmocr_workspace, original_limit):
+    from acessilia_benchmark.core.olmocr import DATASET
+    from acessilia_benchmark.core.runs import load_plan, prepare
+
+    w = olmocr_workspace
+    dst, plan = prepare(w, DATASET, "legacy", w.data, original_limit, 42)
+    path = dst / "plan.json"
+    plan["limit"] = None
+    write(path, plan)
+    seal(path)
+    before = digest(path)
+    if original_limit:
+        with pytest.raises(ValueError, match="Seleção de PDFs"):
+            load_plan(w, "legacy")
+    else:
+        assert load_plan(w, "legacy")[1] == {**plan, "limit": 0}
+    assert digest(path) == before
+
+
+@pytest.mark.parametrize("limit", [False, "0", 0.0, -1])
+def test_invalid_limits_are_not_unlimited(olmocr_workspace, limit):
+    from acessilia_benchmark.core.olmocr import DATASET
+    from acessilia_benchmark.core.runs import load_plan, prepare
+
+    w = olmocr_workspace
+    with pytest.raises(ValueError, match="limite"):
+        prepare(w, DATASET, "invalid", w.data, limit, 42)
+    assert not w.run_dir("invalid").exists()
+    dst, plan = prepare(w, DATASET, "legacy", w.data, 0, 42)
+    plan["limit"] = limit
+    write(dst / "plan.json", plan)
+    seal(dst / "plan.json")
+    with pytest.raises(ValueError, match="limite"):
+        load_plan(w, "legacy")
