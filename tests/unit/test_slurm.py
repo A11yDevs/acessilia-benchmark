@@ -25,7 +25,8 @@ if [[ "$1" == python ]]; then
     exec "$TEST_PYTHON" "$@"
 fi
 [[ "$1" == acessilia-benchmark ]]
-echo "$2" >> calls
+shift
+echo "$@" >> calls
 """
     )
     uv.chmod(0o755)
@@ -61,18 +62,53 @@ def test_invalid_timeout_stops_before_prepare_or_predict(tmp_path, run_job, opti
     assert not (tmp_path / "calls").exists()
 
 
-def test_valid_timeouts_allow_resume(tmp_path, run_job):
+def _existing_run(tmp_path, dataset):
     run = tmp_path / "runs/probe"
     run.mkdir(parents=True)
     plan = {
-        "dataset": "olmocr-bench",
+        "dataset": dataset,
         "window_size": 1,
         "limit": 0,
         "seed": 42,
-        "evaluator": {"commit": "test"},
+        "evaluator": None if dataset == "drdocbench-test" else {"commit": "test"},
     }
     (run / "plan.json").write_text(json.dumps(plan))
     (run / "inference.json").write_text("{}")
-    result = run_job(TIMEOUT="0.5", EVALUATION_TIMEOUT="1e3")
+
+
+@pytest.mark.parametrize(
+    "dataset,profile,message",
+    [
+        ("drdocbench-test", "basic", "Dataset sem referências"),
+        ("drdocbench-test", "full", "Dataset sem referências"),
+        ("olmocr-bench", "invalid", "PROFILE inválido"),
+    ],
+)
+def test_incompatible_profile_stops_before_predict(tmp_path, run_job, dataset, profile, message):
+    _existing_run(tmp_path, dataset)
+    result = run_job(DATASET=dataset, PROFILE=profile)
+    assert result.returncode != 0
+    assert message in result.stderr
+    assert not (tmp_path / "calls").exists()
+
+
+@pytest.mark.parametrize(
+    "dataset,profile,expected",
+    [
+        ("olmocr-bench", "auto", "full"),
+        ("olmocr-bench", "basic", "basic"),
+        ("olmocr-bench", "full", "full"),
+        ("olmocr-bench", "runtime", "runtime"),
+        ("drdocbench-test", "auto", "runtime"),
+        ("drdocbench-test", "runtime", "runtime"),
+    ],
+)
+def test_valid_timeouts_and_profile_allow_resume(tmp_path, run_job, dataset, profile, expected):
+    _existing_run(tmp_path, dataset)
+    result = run_job(DATASET=dataset, PROFILE=profile, TIMEOUT="0.5", EVALUATION_TIMEOUT="1e3")
     assert result.returncode == 0, result.stderr
-    assert (tmp_path / "calls").read_text().splitlines() == ["predict", "evaluate", "compare"]
+    calls = [line.split() for line in (tmp_path / "calls").read_text().splitlines()]
+    assert [call[0] for call in calls] == ["predict", "evaluate", "compare"]
+    assert "--resume" in calls[0]
+    for call in calls[1:]:
+        assert call[call.index("--profile") + 1] == expected
