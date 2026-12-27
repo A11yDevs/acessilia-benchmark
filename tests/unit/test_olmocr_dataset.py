@@ -9,7 +9,9 @@ from acessilia_benchmark.io import digest, read, seal, write
 from acessilia_benchmark.services.olmocr import group_counts, parse_official_summary, stage_inputs
 
 
-def test_stage_keeps_matching_assertions_and_counts_only_generated_baselines(tmp_path):
+def test_stage_keeps_matching_assertions_and_counts_only_generated_baselines(
+    tmp_path, pin_olmocr_inventory
+):
     snapshot = tmp_path / "snapshot"
     bench = snapshot / "bench_data"
     rows = [
@@ -27,21 +29,12 @@ def test_stage_keeps_matching_assertions_and_counts_only_generated_baselines(tmp
         reference = bench / name
         reference.write_text("\n".join(map(json.dumps, group)), encoding="utf-8")
         references[str(reference)] = digest(reference)
-    write(
-        snapshot / "download-manifest.json",
-        {
-            "files": [
-                {"path": path.relative_to(snapshot).as_posix()}
-                for path in bench.rglob("*")
-                if path.is_file()
-            ]
-        },
-    )
+    spec = pin_olmocr_inventory(snapshot)
     (bench / "extra.jsonl").write_text("Invalid but outside the pinned inventory", encoding="utf-8")
 
     destination = tmp_path / "run"
     stage = tmp_path / "stage"
-    cases = [case for _, case in pdf_cases(snapshot) if case["id"].endswith("/shared")]
+    cases = [case for _, case in pdf_cases(snapshot, spec) if case["id"].endswith("/shared")]
     assert {case["prediction"] for case in cases} == {
         "math/shared_pg1_repeat1.md",
         "tables/shared_pg1_repeat1.md",
@@ -350,3 +343,44 @@ def test_quality_comparison_reports_structure_cache(
     assert set(result["cache_warnings"]) == affected
     assert result["processing_review"] is bool(affected)
     assert ("Cache remoto de structure" in html.read_text()) is bool(affected)
+
+
+@pytest.mark.parametrize("edited", ["manifest", "annotations"])
+def test_prepare_rejects_transient_inventory_edits(
+    workspace, monkeypatch, edited, pin_olmocr_inventory
+):
+
+    from acessilia_benchmark.core import runs, sampling
+    from acessilia_benchmark.core.catalog import MANIFEST
+    from acessilia_benchmark.core.olmocr import DATASET
+
+    root = workspace.data / DATASET / "fixture"
+    pdf = root / "bench_data/pdfs/math/a.pdf"
+    pdf.parent.mkdir(parents=True)
+    pdf.write_bytes(b"pdf")
+    annotations = root / "bench_data/math.jsonl"
+    annotations.write_text(json.dumps({"id": "one", "pdf": "math/a.pdf", "page": 1}))
+    second = root / "bench_data/second.jsonl"
+    second.write_text(json.dumps({"id": "two", "pdf": "math/a.pdf", "page": 1}))
+    spec = pin_olmocr_inventory(root, repo_id="example", revision="fixture", split="benchmark")
+    files = read(root / MANIFEST)["files"]
+    for module in (runs, sampling):
+        monkeypatch.setattr(module, "load_registry", lambda workspace: {DATASET: spec})
+    original = runs.ordered_cases
+    target = root / MANIFEST if edited == "manifest" else annotations
+
+    def transient(*args):
+        saved = target.read_bytes()
+        try:
+            if edited == "manifest":
+                write(target, {"files": files[1:]})
+            else:
+                target.write_bytes(b"")
+            yield from original(*args)
+        finally:
+            target.write_bytes(saved)
+
+    monkeypatch.setattr(runs, "ordered_cases", transient)
+    with pytest.raises(ValueError, match="Inventário olmOCR|Anotações Ai2"):
+        runs.prepare(workspace, DATASET, "edited", workspace.data, None, 42)
+    assert not workspace.run_dir("edited").exists()

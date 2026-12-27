@@ -42,17 +42,19 @@ def verify_plan_inventory(plan, spec):
                 raise ValueError("Arquivo do plano divergente do inventário canônico olmOCR.")
 
 
-def pdf_cases(snapshot):
+def pdf_cases(snapshot, spec):
     bench = snapshot / "bench_data"
     pdfs = bench / "pdfs"
-    inventory = [PurePosixPath(row["path"]) for row in read(snapshot / MANIFEST)["files"]]
+    files = read(snapshot / MANIFEST)["files"]
+    check_inventory(DATASET, spec, files)
+    inventory = {PurePosixPath(row["path"]): row["sha256"] for row in files}
     references = defaultdict(list)
     test_ids = set()
     for filename in sorted(inventory):
         if filename.parent != PurePosixPath("bench_data") or filename.suffix != ".jsonl":
             continue
         path = local_path(snapshot, filename.as_posix())
-        for row in read_tests(path):
+        for row in read_tests(path, expected_sha256=inventory[filename]):
             if row["page"] != 1 or row["id"] in test_ids:
                 raise ValueError(f"Teste olmOCR-Bench duplicado ou fora da página 1: {row['id']}")
             test_ids.add(row["id"])

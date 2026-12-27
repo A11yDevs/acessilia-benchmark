@@ -30,7 +30,7 @@ def ordered_cases(workspace: Workspace, dataset, data_dir, seed, window_size=2):
             group = str(info.get("page_attribute", {}).get("data_source", "unknown"))
             groups[group].append(case)
     elif dataset == olmocr.DATASET:
-        for group, case in olmocr.pdf_cases(snapshot):
+        for group, case in olmocr.pdf_cases(snapshot, spec):
             groups[group].append(case)
     else:
         for folder in sorted((snapshot / spec["split"]).glob("*/*")):
