@@ -397,3 +397,51 @@ def test_prepare_rejects_transient_inventory_edits(
     with pytest.raises(ValueError, match="Inventário olmOCR|Anotações Ai2"):
         runs.prepare(workspace, DATASET, "edited", workspace.data, None, 42)
     assert not workspace.run_dir("edited").exists()
+
+
+@pytest.mark.parametrize("change", ["missing", "hash_only", "swapped", "extra", "valid_subset"])
+def test_load_plan_checks_exact_olmocr_coverage(workspace, pin_olmocr_inventory, change):
+    from acessilia_benchmark.core.olmocr import DATASET
+    from acessilia_benchmark.core.runs import load_plan, prepare
+
+    root = workspace.data / DATASET / "fixture"
+    bench = root / "bench_data"
+    (bench / "pdfs").mkdir(parents=True)
+    for stem in ("a", "b", "c"):
+        (bench / f"pdfs/{stem}.pdf").write_bytes(stem.encode())
+        for group in ("math", "tables"):
+            row = {"id": f"{stem}-{group}", "pdf": f"{stem}.pdf", "page": 1}
+            (bench / f"{stem}-{group}.jsonl").write_text(json.dumps(row))
+    spec = pin_olmocr_inventory(
+        root,
+        repo_id="example",
+        revision="fixture",
+        split="benchmark",
+        evaluator={"commit": "fixture"},
+    )
+    write(
+        workspace.root / "datasets/registry.json",
+        {"schema_version": 1, "datasets": {DATASET: spec}},
+    )
+    (workspace.root / "evaluation/olmocr-requirements.txt").write_text("fixture")
+    dst, plan = prepare(workspace, DATASET, "legacy", workspace.data, 2, 42)
+    first, second = [case["references"] for case in plan["cases"]]
+    hashes = plan["reference_sha256"]
+    if change == "valid_subset":
+        assert len(hashes) == 4
+        assert load_plan(workspace, "legacy")[1] == plan
+        return
+    if change in ("missing", "hash_only"):
+        del hashes[first[-1]]
+        if change == "missing":
+            first.pop()
+    elif change == "swapped":
+        first[0], second[0] = second[0], first[0]
+    else:
+        extra = next(p for p in bench.glob("*.jsonl") if str(p) not in hashes)
+        hashes[str(extra)] = digest(extra)
+    # Model a legacy prepare that sealed an incomplete mapping with valid file hashes.
+    write(dst / "plan.json", plan)
+    seal(dst / "plan.json")
+    with pytest.raises(ValueError, match="Cobertura.*olmOCR"):
+        load_plan(workspace, "legacy")

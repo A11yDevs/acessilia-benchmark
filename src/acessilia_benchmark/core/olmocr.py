@@ -29,25 +29,46 @@ def read_tests(path, *, expected_sha256=None):
                 yield json.loads(line)
 
 
-def verify_plan_inventory(plan, spec):
-    """Also protect runs prepared before the inventory was pinned."""
-    snapshot = Path(plan["snapshot"])
+def _inventory(snapshot, spec):
     files = read(snapshot / MANIFEST)["files"]
     check_inventory(DATASET, spec, files)
-    expected = {row["path"]: row["sha256"] for row in files}
+    return {PurePosixPath(row["path"]): row["sha256"] for row in files}
+
+
+def verify_plan_inventory(plan, spec):
+    """Check both file authenticity and coverage, including legacy sealed plans."""
+    snapshot = Path(plan["snapshot"])
+    inventory = _inventory(snapshot, spec)
     for key in ("input_sha256", "reference_sha256"):
         for path, checksum in plan[key].items():
-            relative = Path(path).relative_to(snapshot).as_posix()
-            if expected.get(relative) != checksum:
+            relative = PurePosixPath(Path(path).relative_to(snapshot).as_posix())
+            if inventory.get(relative) != checksum:
                 raise ValueError("Arquivo do plano divergente do inventário canônico olmOCR.")
+
+    canonical = {case["id"]: case for _, case in _pdf_cases(snapshot, inventory)}
+    inputs, references = set(), set()
+    for case in plan["cases"]:
+        expected = canonical.get(case["id"])
+        if (
+            not expected
+            or case["images"] != expected["images"]
+            or case.get("references") != expected["references"]
+        ):
+            raise ValueError(
+                f"Cobertura olmOCR divergente para {case['id']}. Prepare uma nova rodada."
+            )
+        inputs.update(expected["images"])
+        references.update(expected["references"])
+    if inputs != plan["input_sha256"].keys() or references != plan["reference_sha256"].keys():
+        raise ValueError("Cobertura de arquivos olmOCR divergente. Prepare uma nova rodada.")
 
 
 def pdf_cases(snapshot, spec):
-    bench = snapshot / "bench_data"
-    pdfs = bench / "pdfs"
-    files = read(snapshot / MANIFEST)["files"]
-    check_inventory(DATASET, spec, files)
-    inventory = {PurePosixPath(row["path"]): row["sha256"] for row in files}
+    yield from _pdf_cases(snapshot, _inventory(snapshot, spec))
+
+
+def _pdf_cases(snapshot, inventory):
+    pdfs = snapshot / "bench_data/pdfs"
     references = defaultdict(list)
     test_ids = set()
     for filename in sorted(inventory):
