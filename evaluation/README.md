@@ -465,8 +465,15 @@ marca `processing_review` e identifica a rodada afetada em `cache_warnings`
 e no HTML. Repita a inferência antes de tirar conclusões sobre desempenho.
 
 Nos perfis `runtime`, `basic` e `full`, o resumo `runtime.remote_cache` da engine
-`structure` registra a política solicitada e conta os casos com e sem reutilização
-e os casos sem informação de cache. Quando há tempos de inferência, políticas
+`structure` registra a política solicitada e conta tentativas com reutilização
+confirmada (`hits`), sem reutilização (`misses`) ou sem evidência (`unknown`).
+Só a tentativa final bem-sucedida de cada caso possui metadados de cache.
+As tentativas anteriores entram em `unknown`, inclusive quando a comparação
+recalcula a contagem de relatórios antigos com base nos tempos selados.
+
+Por exemplo, se um caso expirar após 10 segundos e a retomada terminar em
+2 segundos com `cache_hit=false`, o total será de 12 segundos, com um `miss`
+e uma tentativa desconhecida. Quando há tempos de inferência, políticas
 divergentes, respostas reutilizadas ou evidências incompletas geram avisos no JSON
 e no HTML e acionam `--fail-on-processing-review`. Os deltas permanecem
 disponíveis para diagnóstico. Esses avisos não alteram o score nem o resultado
