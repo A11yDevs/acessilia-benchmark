@@ -6,6 +6,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -1457,3 +1458,45 @@ def test_interrupt_during_confirmed_launch_checkpoint(workspace, partial, monkey
     assert row["status"] == "failed"
     assert row["failed_attempts"] == row["attempts"] == 1 + int(retry)
     assert row["seconds"] >= (10 if retry else 0)
+
+
+@pytest.mark.parametrize("overruns", [True, False])
+def test_slow_checkpoint_does_not_extend_process_deadline(
+    workspace, partial, monkeypatch, overruns
+):
+    dst, _ = prepare(workspace, "omnidocbench", "deadline", workspace.data, 1, 42)
+    marker = dst / "child-finished"
+    timeout = 0.2 if overruns else 1.0
+    delay = 0.5 if overruns else 0
+    checkpoint_duration = timeout + 0.6
+    observed = []
+
+    def slow_seal(path):
+        if any(row["status"] == "running" for row in read(path)["cases"]):
+            time.sleep(checkpoint_duration)
+            observed.append(marker.exists())
+        seal(path)
+
+    def generate(command, log, **kwargs):
+        _write_structure_prediction(command)
+        script = "import pathlib, sys, time; time.sleep(float(sys.argv[1])); pathlib.Path(sys.argv[2]).touch()"
+        return run_logged([sys.executable, "-c", script, str(delay), str(marker)], log, **kwargs)
+
+    monkeypatch.setattr(inference, "seal", slow_seal)
+    monkeypatch.setattr(inference, "run_logged", generate)
+    args = dict(engine="structure", provider="docling", timeout=timeout)
+    if overruns:
+        with pytest.raises(ValueError, match="incompleta"):
+            inference.predict(workspace, "deadline", workspace.root, None, **args)
+    else:
+        inference.predict(workspace, "deadline", workspace.root, None, **args)
+    assert observed == [not overruns]
+    assert marker.exists() is not overruns
+    row = read(dst / "inference.json")["cases"][0]
+    assert row["status"] == ("timeout" if overruns else "ok")
+    assert row["seconds"] < checkpoint_duration
+    assert row["attempts"] == 1
+    assert row["failed_attempts"] == int(overruns)
+    if overruns:
+        assert row["failure_kind"] == "benchmark_timeout"
+        assert not (dst / "prediction-manifest.json").exists()

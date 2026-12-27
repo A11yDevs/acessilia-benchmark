@@ -6,6 +6,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -76,6 +77,7 @@ def run_logged(
     timing.seconds = None
     started = time.perf_counter()
     process = None
+    monitor = None
     try:
         with log.open("w", encoding="utf-8") as stream:
             with _defer_launch_sigint():
@@ -87,12 +89,18 @@ def run_logged(
                     stderr=subprocess.STDOUT,
                     start_new_session=True,
                 )
-            if on_started is not None:
+                deadline = time.perf_counter() + timeout
+            if on_started is None:
+                result = _wait_for_result(process, started, deadline, timing)
+            else:
+                # Keep checkpoint writes synchronous, but enforce the deadline
+                # and measure the child independently of storage latency.
+                monitor = ThreadPoolExecutor(max_workers=1)
+                future = monitor.submit(_wait_for_result, process, started, deadline, timing)
                 on_started()
-            code = process.wait(timeout=timeout)
-        timing.seconds = time.perf_counter() - started
-        return ProcessResult(code, timing.seconds)
-    except BaseException as error:
+                result = future.result()
+        return result
+    except BaseException:
         try:
             if process is None:
                 raise
@@ -102,13 +110,29 @@ def run_logged(
             if process is not None:
                 _kill_and_wait(process)
             raise
-        if not isinstance(error, subprocess.TimeoutExpired):
-            raise
-        timing.seconds = time.perf_counter() - started
-        return ProcessResult(process.returncode, timing.seconds, True)
+        raise
     finally:
         if process is not None and timing.seconds is None:
             timing.seconds = time.perf_counter() - started
+        # On checkpoint failure or Ctrl+C, kill the child before joining the
+        # monitor so shutdown never waits for the full inference timeout.
+        if monitor is not None:
+            monitor.shutdown()
+
+
+def _wait_for_result(
+    process: subprocess.Popen, started: float, deadline: float, timing: ProcessTiming
+) -> ProcessResult:
+    timed_out = False
+    try:
+        code = process.wait(timeout=max(0.0, deadline - time.perf_counter()))
+    except subprocess.TimeoutExpired:
+        _kill_and_wait(process)
+        code = process.returncode
+        timed_out = True
+    seconds = time.perf_counter() - started
+    timing.seconds = seconds
+    return ProcessResult(code, seconds, timed_out)
 
 
 def _kill_and_wait(process: subprocess.Popen) -> None:

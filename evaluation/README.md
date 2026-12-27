@@ -201,8 +201,11 @@ commit do Core, dependências, configuração não secreta e identidade reportad
 pela API/providers Toolbox são registrados. `predict` recusa iniciar se algum
 provider configurado não estiver saudável. A pré-verificação não garante sucesso
 de uma chamada real ao modelo.
-`--timeout` define o limite em segundos por caso; o processo local é encerrado
-em timeout, mas uma requisição já enviada pode continuar no servidor. Rodadas
+`--timeout` define o limite em segundos por caso a partir da criação do
+subprocesso. O Benchmark monitora o prazo enquanto grava o checkpoint.
+Se o processo terminar antes da gravação, o tempo restante da escrita não
+entra na duração da chamada. Ao atingir o limite, o Benchmark encerra o grupo
+de processos local. Uma requisição já enviada pode continuar no servidor. Rodadas
 incompletas não são pontuadas. Modelos, serviços externos e caches precisam ser
 controlados à parte para reproduzir a inferência.
 
