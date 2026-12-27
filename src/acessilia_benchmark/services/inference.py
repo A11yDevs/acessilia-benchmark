@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shutil
+from functools import partial
 from pathlib import Path
 
 from ..adapters import acessilia
@@ -233,12 +234,17 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
                 "failed_attempts": prior.get("failed_attempts", 0),
                 "failure_kinds": _accumulate_failure_kinds(prior, None),
             }
-            # Persist a recovery snapshot, but keep the last committed rows in memory
-            # if Ctrl+C interrupts this write before the subprocess call.
+            # Keep the last sealed history until Popen confirms a child exists.
             pending = list({**previous, case["id"]: row}.values())
-            checkpoint({**evidence, "cases": pending})
             timing = ProcessTiming()
-            result = run_logged(command, log, timeout=timeout, env=environment, timing=timing)
+            result = run_logged(
+                command,
+                log,
+                timeout=timeout,
+                env=environment,
+                timing=timing,
+                on_started=partial(checkpoint, {**evidence, "cases": pending}),
+            )
             row["seconds"] = prior.get("seconds", 0) + result.seconds
             previous[case["id"]] = row
             evidence["cases"] = pending

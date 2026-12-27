@@ -5,6 +5,7 @@ import signal
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -66,6 +67,7 @@ def run_logged(
     cwd: Path | None = None,
     env: dict[str, str] | None = None,
     timing: ProcessTiming | None = None,
+    on_started: Callable[[], None] | None = None,
 ) -> ProcessResult:
     validate_timeout(timeout)
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -85,6 +87,8 @@ def run_logged(
                     stderr=subprocess.STDOUT,
                     start_new_session=True,
                 )
+            if on_started is not None:
+                on_started()
             code = process.wait(timeout=timeout)
         timing.seconds = time.perf_counter() - started
         return ProcessResult(code, timing.seconds)

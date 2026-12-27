@@ -1,6 +1,7 @@
 """Regression, recovery and submission behavior without providers or corpora."""
 
 import json
+import multiprocessing
 import os
 import signal
 import subprocess
@@ -1101,6 +1102,7 @@ def test_structure_resume_warns_for_attempt_without_cache_evidence(
     def generate(command, log, **kwargs):
         result = next(outcomes)
         if result.timed_out and interrupt:
+            kwargs["on_started"]()
             kwargs["timing"].seconds = result.seconds
             for name in ("inference.json", "inference.json.sha256", "timings.jsonl"):
                 pending[name] = (dst / name).read_bytes()
@@ -1145,7 +1147,7 @@ def test_structure_resume_warns_for_attempt_without_cache_evidence(
 
 
 @pytest.mark.parametrize("retry", [False, True])
-@pytest.mark.parametrize("stage", ["checkpoint", "log", "missing-executable"])
+@pytest.mark.parametrize("stage", ["log", "missing-executable"])
 def test_prelaunch_failure_preserves_prior_attempts(workspace, partial, monkeypatch, retry, stage):
     dst, _ = prepare(workspace, "omnidocbench", "prelaunch", workspace.data, 1, 42)
     args = dict(engine="structure", provider="docling")
@@ -1164,11 +1166,6 @@ def test_prelaunch_failure_preserves_prior_attempts(workspace, partial, monkeypa
             inference.predict(workspace, "prelaunch", workspace.root, None, **args)
     prior = read(dst / "inference.json")["cases"] if retry else []
 
-    def interrupt_checkpoint(path):
-        seal(path)
-        if any(row["status"] == "running" for row in read(path)["cases"]):
-            raise KeyboardInterrupt
-
     original_open = Path.open
 
     def interrupt_log(path, *args, **kwargs):
@@ -1180,9 +1177,7 @@ def test_prelaunch_failure_preserves_prior_attempts(workspace, partial, monkeypa
         return run_logged([str(dst / "absent")], log, **kwargs)
 
     with monkeypatch.context() as patch:
-        if stage == "checkpoint":
-            patch.setattr(inference, "seal", interrupt_checkpoint)
-        elif stage == "log":
+        if stage == "log":
             patch.setattr(Path, "open", interrupt_log)
             patch.setattr(inference, "run_logged", run_logged)
         else:
@@ -1385,3 +1380,80 @@ def test_interrupt_while_committing_retry_does_not_double_count(workspace, parti
     assert runtime["total_seconds"] == 15
     assert runtime["inference_calls"] == 3
     assert runtime["failed_calls"] == runtime["remote_cache"]["unknown"] == 2
+
+
+@pytest.mark.parametrize("retry", [False, True])
+@pytest.mark.parametrize("launched", [False, True])
+def test_sigkill_counts_only_confirmed_launches(workspace, partial, monkeypatch, retry, launched):
+    dst, _ = prepare(workspace, "omnidocbench", "sigkill", workspace.data, 1, 42)
+    args = dict(engine="structure", provider="docling")
+
+    def predict(resume):
+        inference.predict(workspace, "sigkill", workspace.root, None, resume=resume, **args)
+
+    if retry:
+        monkeypatch.setattr(inference, "run_logged", lambda *a, **kw: ProcessResult(124, 10, True))
+        with pytest.raises(ValueError, match="incompleta"):
+            predict(False)
+
+    def stop(command, log, **kwargs):
+        if launched:
+            run_logged([sys.executable, "-c", "pass"], log, **kwargs)
+        os.kill(os.getpid(), signal.SIGKILL)
+
+    monkeypatch.setattr(inference, "run_logged", stop)
+    worker = multiprocessing.get_context("fork").Process(target=predict, args=(retry,))
+    worker.start()
+    worker.join(timeout=10)
+    if worker.is_alive():
+        worker.kill()
+        worker.join()
+        pytest.fail("Inference worker did not reach the interruption point")
+    assert worker.exitcode == -signal.SIGKILL
+
+    def finish(command, log, **kwargs):
+        _write_structure_prediction(command)
+        return ProcessResult(0, 2)
+
+    monkeypatch.setattr(inference, "run_logged", finish)
+    predict(True)
+    result = comparison.compare(workspace, "sigkill", "sigkill", "runtime")
+    runtime = result["runtime"]["candidate"]
+    failures = int(retry) + int(launched)
+    assert runtime["inference_calls"] == 1 + failures
+    assert runtime["failed_calls"] == runtime["remote_cache"]["unknown"] == failures
+    assert runtime["total_seconds"] == (12 if retry else 2)
+    assert bool(result["cache_warnings"]) == bool(failures)
+    assert result["processing_review"] == bool(failures)
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_interrupt_during_confirmed_launch_checkpoint(workspace, partial, monkeypatch, retry):
+    dst, _ = prepare(workspace, "omnidocbench", "confirmed", workspace.data, 1, 42)
+    args = dict(engine="structure", provider="docling")
+
+    def predict(resume):
+        inference.predict(workspace, "confirmed", workspace.root, None, resume=resume, **args)
+
+    if retry:
+        monkeypatch.setattr(inference, "run_logged", lambda *a, **kw: ProcessResult(124, 10, True))
+        with pytest.raises(ValueError, match="incompleta"):
+            predict(False)
+
+    def interrupt_checkpoint(path):
+        seal(path)
+        if any(row["status"] == "running" for row in read(path)["cases"]):
+            raise KeyboardInterrupt
+
+    def launch(command, log, **kwargs):
+        return run_logged([sys.executable, "-c", "pass"], log, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(inference, "seal", interrupt_checkpoint)
+        patch.setattr(inference, "run_logged", launch)
+        with pytest.raises(KeyboardInterrupt):
+            predict(retry)
+    row = read(dst / "inference.json")["cases"][0]
+    assert row["status"] == "failed"
+    assert row["failed_attempts"] == row["attempts"] == 1 + int(retry)
+    assert row["seconds"] >= (10 if retry else 0)

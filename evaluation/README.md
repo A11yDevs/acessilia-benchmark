@@ -471,15 +471,16 @@ Só a tentativa final bem-sucedida de cada caso possui metadados de cache.
 As tentativas anteriores entram em `unknown`, inclusive quando a comparação
 recalcula a contagem de relatórios antigos com base nos tempos selados.
 
-Antes de iniciar o subprocesso, o Benchmark salva um registro provisório.
-A rodada mantém a contagem anterior se Ctrl+C interromper essa gravação
-ou a abertura do log, ou se o executável não for encontrado.
+O Benchmark registra a tentativa em andamento depois que o sistema confirma
+a criação do subprocesso. Se houver uma interrupção antes do lançamento ou
+se o executável não for encontrado, a retomada mantém as contagens anteriores.
 Durante a execução, Ctrl+C preserva o tempo decorrido. Após o retorno do
 subprocesso, uma interrupção ao conferir os arquivos preserva a duração
-informada pelo subprocesso. Se o processo terminar abruptamente, sem executar
-a finalização, a retomada conta a tentativa pendente como falha e mantém
-apenas o tempo já salvo. Para `structure`, nos dois casos
-a tentativa interrompida entra em `unknown`.
+informada pelo subprocesso. Após um encerramento abrupto, a retomada conta
+como falha a tentativa registrada em andamento e mantém apenas o tempo já
+salvo. Se o Benchmark receber `SIGKILL` entre a criação do subprocesso e o
+início da gravação, a retomada não terá evidência desse lançamento.
+Em `structure`, tentativas registradas sem evidência de cache entram em `unknown`.
 
 Por exemplo, se um caso expirar após 10 segundos e a retomada terminar em
 2 segundos com `cache_hit=false`, o total será de 12 segundos, com um `miss`
