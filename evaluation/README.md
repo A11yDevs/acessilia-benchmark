@@ -472,7 +472,8 @@ As tentativas anteriores entram em `unknown`, inclusive quando a comparação
 recalcula a contagem de relatórios antigos com base nos tempos selados.
 
 Antes de iniciar o subprocesso, o Benchmark salva um registro provisório.
-Se Ctrl+C interromper essa gravação, a rodada mantém a contagem anterior.
+A rodada mantém a contagem anterior se Ctrl+C interromper essa gravação
+ou a abertura do log, ou se o executável não for encontrado.
 Durante a execução, Ctrl+C preserva o tempo decorrido. Após o retorno do
 subprocesso, uma interrupção ao conferir os arquivos preserva a duração
 informada pelo subprocesso. Se o processo terminar abruptamente, sem executar

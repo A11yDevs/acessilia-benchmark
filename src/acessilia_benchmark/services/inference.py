@@ -5,14 +5,13 @@ import json
 import os
 import shutil
 from pathlib import Path
-from time import monotonic
 
 from ..adapters import acessilia
 from ..core.olmocr import DATASET as OLMOCR_DATASET
 from ..core.runs import ISOLATED_CORE_CACHE, freeze_predictions, load_plan, prediction_lock
 from ..core.workspace import Workspace
 from ..io import digest, local_path, read, seal, verify_seal, write
-from ..processes import git, run_logged, validate_timeout
+from ..processes import ProcessTiming, git, run_logged, validate_timeout
 from ..reporting import summarize_runtime
 from .doctor import resolve_python
 from .toolbox import check_toolbox, read_toolbox_settings
@@ -200,6 +199,7 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
         )
 
     checkpoint(evidence)
+    timing = None
     try:
         for case in plan["cases"]:
             if previous.get(case["id"], {}).get("status") == "ok":
@@ -237,18 +237,12 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
             # if Ctrl+C interrupts this write before the subprocess call.
             pending = list({**previous, case["id"]: row}.values())
             checkpoint({**evidence, "cases": pending})
-            started = monotonic()
-            try:
-                result = run_logged(command, log, timeout=timeout, env=environment)
-            except BaseException:
-                row["seconds"] += monotonic() - started
-                raise
-            else:
-                # Keep measured time even if finalizing the prediction is interrupted.
-                row["seconds"] += result.seconds
-            finally:
-                previous[case["id"]] = row
-                evidence["cases"] = pending
+            timing = ProcessTiming()
+            result = run_logged(command, log, timeout=timeout, env=environment, timing=timing)
+            row["seconds"] = prior.get("seconds", 0) + result.seconds
+            previous[case["id"]] = row
+            evidence["cases"] = pending
+            timing = None
             status = (
                 "timeout"
                 if result.timed_out
@@ -280,6 +274,11 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
             case["status"] == "ok" for case in evidence["cases"]
         )
     finally:
+        # Recover even if Ctrl+C interrupted the return or the normal commit above.
+        # Derive the total from the prior row so recovery cannot add time twice.
+        if timing is not None and timing.seconds is not None:
+            row["seconds"] = prior.get("seconds", 0) + timing.seconds
+            evidence["cases"] = pending
         for row in evidence["cases"]:
             _mark_interrupted(row)
         evidence["status"] = "ok" if completed else "failed"

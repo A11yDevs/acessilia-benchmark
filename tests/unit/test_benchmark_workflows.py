@@ -1,6 +1,9 @@
 """Regression, recovery and submission behavior without providers or corpora."""
 
 import json
+import os
+import signal
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -17,7 +20,7 @@ from acessilia_benchmark.core.runs import (
     validate_predictions,
 )
 from acessilia_benchmark.io import digest, read, seal, write
-from acessilia_benchmark.processes import ProcessResult
+from acessilia_benchmark.processes import ProcessResult, run_logged
 from acessilia_benchmark.services import comparison, inference
 from acessilia_benchmark.services.submission import submit
 from acessilia_benchmark.services.toolbox import ToolboxSettings
@@ -1093,13 +1096,12 @@ def test_structure_resume_warns_for_attempt_without_cache_evidence(
 ):
     interrupt = mode != "timeout"
     pending = {}
-    clock = iter([0, 10, 12])
-    monkeypatch.setattr(inference, "monotonic", lambda: next(clock))
     outcomes = iter([ProcessResult(124, 10, True), ProcessResult(0, 2, False)])
 
     def generate(command, log, **kwargs):
         result = next(outcomes)
         if result.timed_out and interrupt:
+            kwargs["timing"].seconds = result.seconds
             for name in ("inference.json", "inference.json.sha256", "timings.jsonl"):
                 pending[name] = (dst / name).read_bytes()
             assert json.loads(pending["inference.json"])["cases"][0]["status"] == "running"
@@ -1143,9 +1145,8 @@ def test_structure_resume_warns_for_attempt_without_cache_evidence(
 
 
 @pytest.mark.parametrize("retry", [False, True])
-def test_interrupted_prelaunch_checkpoint_preserves_prior_attempts(
-    workspace, partial, monkeypatch, retry
-):
+@pytest.mark.parametrize("stage", ["checkpoint", "log", "missing-executable"])
+def test_prelaunch_failure_preserves_prior_attempts(workspace, partial, monkeypatch, retry, stage):
     dst, _ = prepare(workspace, "omnidocbench", "prelaunch", workspace.data, 1, 42)
     args = dict(engine="structure", provider="docling")
     calls = []
@@ -1168,9 +1169,27 @@ def test_interrupted_prelaunch_checkpoint_preserves_prior_attempts(
         if any(row["status"] == "running" for row in read(path)["cases"]):
             raise KeyboardInterrupt
 
+    original_open = Path.open
+
+    def interrupt_log(path, *args, **kwargs):
+        if path.suffix == ".log" and dst in path.parents:
+            raise KeyboardInterrupt
+        return original_open(path, *args, **kwargs)
+
+    def missing_executable(command, log, **kwargs):
+        return run_logged([str(dst / "absent")], log, **kwargs)
+
     with monkeypatch.context() as patch:
-        patch.setattr(inference, "seal", interrupt_checkpoint)
-        with pytest.raises(KeyboardInterrupt):
+        if stage == "checkpoint":
+            patch.setattr(inference, "seal", interrupt_checkpoint)
+        elif stage == "log":
+            patch.setattr(Path, "open", interrupt_log)
+            patch.setattr(inference, "run_logged", run_logged)
+        else:
+            patch.setattr(inference, "run_logged", missing_executable)
+        with pytest.raises(
+            FileNotFoundError if stage == "missing-executable" else KeyboardInterrupt
+        ):
             inference.predict(workspace, "prelaunch", workspace.root, None, resume=retry, **args)
     assert read(dst / "inference.json")["cases"] == prior
     inference.predict(workspace, "prelaunch", workspace.root, None, resume=True, **args)
@@ -1215,3 +1234,154 @@ def test_interrupt_during_finalization_keeps_subprocess_seconds(
     assert runtime["inference_calls"] == 2
     assert runtime["failed_calls"] == runtime["remote_cache"]["unknown"] == 1
     assert result["processing_review"] and result["cache_warnings"]
+
+
+@pytest.mark.parametrize("event_at_interrupt", ["constructor", "line", "return"])
+def test_interrupt_after_popen_or_at_return_counts_attempt(
+    workspace, partial, monkeypatch, event_at_interrupt
+):
+    prepare(workspace, "omnidocbench", "launch", workspace.data, 1, 42)
+    args = dict(engine="structure", provider="docling")
+    children = []
+    durations = []
+
+    def trace(frame, event, arg):
+        if event_at_interrupt == "constructor":
+            if frame.f_code is subprocess.Popen.__init__.__code__ and event == "return":
+                child = frame.f_locals["self"]
+                if child.pid is not None:
+                    children.append(child)
+                    if len(children) == 1:
+                        os.kill(os.getpid(), signal.SIGINT)
+        elif frame.f_code is run_logged.__code__ and event == event_at_interrupt:
+            child = frame.f_locals.get("process")
+            if child is not None and child not in children:
+                children.append(child)
+                if event == "return":
+                    durations.append(arg.seconds)
+                if len(children) == 1:
+                    raise KeyboardInterrupt
+        return trace
+
+    def generate(command, log, **kwargs):
+        if children:
+            _write_structure_prediction(command)
+        script = "pass" if children else "import time; time.sleep(0.2)"
+        return run_logged([sys.executable, "-c", script], log, **kwargs)
+
+    monkeypatch.setattr(inference, "run_logged", generate)
+    handler = signal.getsignal(signal.SIGINT)
+    previous_trace = sys.gettrace()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            sys.settrace(trace)
+            inference.predict(workspace, "launch", workspace.root, None, **args)
+        assert signal.getsignal(signal.SIGINT) is handler
+        assert children[0].returncode is not None
+        sys.settrace(trace)
+        inference.predict(workspace, "launch", workspace.root, None, resume=True, **args)
+    finally:
+        sys.settrace(previous_trace)
+        for child in children:
+            child.wait(timeout=5)
+
+    result = comparison.compare(workspace, "launch", "launch", "runtime")
+    runtime = result["runtime"]["candidate"]
+    assert runtime["inference_calls"] == len(children) == 2
+    if durations:
+        assert runtime["total_seconds"] == sum(durations)
+    assert runtime["failed_calls"] == runtime["remote_cache"]["unknown"] == 1
+    assert result["processing_review"] and result["cache_warnings"]
+
+
+@pytest.mark.parametrize("stage", ["killpg", "wait"])
+def test_interrupt_during_timeout_cleanup_keeps_attempt(workspace, partial, monkeypatch, stage):
+    dst, _ = prepare(workspace, "omnidocbench", "cleanup", workspace.data, 1, 42)
+    args = dict(engine="structure", provider="docling")
+    wait = subprocess.Popen.wait
+    interrupted = []
+
+    killpg = os.killpg
+    launched = []
+
+    def interrupt_killpg(pid, sig):
+        if stage == "killpg" and not interrupted:
+            interrupted.append(launched[0])
+            raise KeyboardInterrupt
+        return killpg(pid, sig)
+
+    def interrupt_cleanup(child, timeout=None):
+        if timeout is not None:
+            launched.append(child)
+        if stage == "wait" and timeout is None and not interrupted:
+            interrupted.append(child)
+            raise KeyboardInterrupt
+        return wait(child, timeout=timeout)
+
+    def generate(command, log, **kwargs):
+        if not interrupted:
+            kwargs["timeout"] = 0.05
+            return run_logged([sys.executable, "-c", "import time; time.sleep(5)"], log, **kwargs)
+        _write_structure_prediction(command)
+        return ProcessResult(0, 2)
+
+    monkeypatch.setattr(inference, "run_logged", generate)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "killpg", interrupt_killpg)
+        patch.setattr(subprocess.Popen, "wait", interrupt_cleanup)
+        with pytest.raises(KeyboardInterrupt):
+            inference.predict(workspace, "cleanup", workspace.root, None, **args)
+    try:
+        row = read(dst / "inference.json")["cases"][0]
+        assert row["seconds"] > 0
+        assert interrupted[0].returncode is not None
+    finally:
+        if interrupted[0].poll() is None:
+            interrupted[0].kill()
+        interrupted[0].wait(timeout=5)
+    inference.predict(workspace, "cleanup", workspace.root, None, resume=True, **args)
+    result = comparison.compare(workspace, "cleanup", "cleanup", "runtime")
+    runtime = result["runtime"]["candidate"]
+    assert runtime["inference_calls"] == 2
+    assert runtime["failed_calls"] == runtime["remote_cache"]["unknown"] == 1
+    assert runtime["total_seconds"] == row["seconds"] + 2
+    assert result["processing_review"] and result["cache_warnings"]
+
+
+def test_interrupt_while_committing_retry_does_not_double_count(workspace, partial, monkeypatch):
+    dst, _ = prepare(workspace, "omnidocbench", "commit-retry", workspace.data, 1, 42)
+    args = dict(engine="structure", provider="docling")
+    outcomes = iter([ProcessResult(124, 10, True), ProcessResult(0, 3), ProcessResult(0, 2)])
+
+    def generate(command, log, **kwargs):
+        result = next(outcomes)
+        kwargs["timing"].seconds = result.seconds
+        if not result.timed_out:
+            _write_structure_prediction(command)
+        return result
+
+    def interrupt_commit(frame, event, arg):
+        if frame.f_code is inference._predict.__code__ and event == "line":
+            row = frame.f_locals.get("row", {})
+            if row.get("status") == "running" and row["seconds"] == 13:
+                raise KeyboardInterrupt
+        return interrupt_commit
+
+    monkeypatch.setattr(inference, "run_logged", generate)
+    with pytest.raises(ValueError, match="incompleta"):
+        inference.predict(workspace, "commit-retry", workspace.root, None, **args)
+    previous_trace = sys.gettrace()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            sys.settrace(interrupt_commit)
+            inference.predict(workspace, "commit-retry", workspace.root, None, resume=True, **args)
+    finally:
+        sys.settrace(previous_trace)
+    row = read(dst / "inference.json")["cases"][0]
+    assert row["seconds"] == 13
+    assert row["failed_attempts"] == row["attempts"] == 2
+    inference.predict(workspace, "commit-retry", workspace.root, None, resume=True, **args)
+    runtime = read(dst / "runtime-report/summary.json")["runtime"]
+    assert runtime["total_seconds"] == 15
+    assert runtime["inference_calls"] == 3
+    assert runtime["failed_calls"] == runtime["remote_cache"]["unknown"] == 2
