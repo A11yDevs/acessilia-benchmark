@@ -127,10 +127,13 @@ with sync_playwright() as manager:
 
 
 def setup(workspace: Workspace, dataset=None):
-    if not shutil.which("uv"):
-        raise ValueError("Instale uv: https://docs.astral.sh/uv/getting-started/installation/")
     registry = load_registry(workspace)
     selected = registry if dataset is None else {dataset: registry[dataset]}
+    if dataset is not None and selected[dataset]["evaluator"] is None:
+        print(f"{dataset} não possui avaliador; nenhum ambiente precisa ser preparado.")
+        return
+    if not shutil.which("uv"):
+        raise ValueError("Instale uv: https://docs.astral.sh/uv/getting-started/installation/")
     for dataset_id, dataset_spec in selected.items():
         spec = dataset_spec["evaluator"]
         if spec is None:
