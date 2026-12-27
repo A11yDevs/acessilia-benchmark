@@ -77,6 +77,24 @@ def test_rejects_failed_candidate_and_report_with_wrong_macro_average():
             parse_official_summary(f"acessilia : Average Score: {score}\n{counts}")
 
 
+@pytest.mark.parametrize("percentage", ["0.0%", "999.0%", "...%", "NaN%", "100.0"])
+def test_rejects_invalid_group_percentage_even_with_correct_average(percentage):
+    log = (
+        "acessilia : Average Score: 100.0%\n"
+        "    baseline : 100.0% (1/1 tests)\n"
+        f"    math.jsonl : {percentage} (1/1 tests)\n"
+    )
+    with pytest.raises(ValueError, match=r"Percentual.*math\.jsonl"):
+        parse_official_summary(log)
+
+
+def test_group_percentage_uses_ai2_rounding_without_rounding_the_score():
+    log = "acessilia : Average Score: 6.2%\n    math.jsonl : 6.2% (1/16 tests)\n"
+    assert parse_official_summary(log)[0] == 6.25
+    with pytest.raises(ValueError, match="Percentual"):
+        parse_official_summary(log.replace("6.2% (", "6.3% ("))
+
+
 def test_reads_padded_group_names_in_official_summary():
     log = (
         "acessilia            : Average Score: 75.0% ± 0.0% (average of per-JSONL scores)\n"

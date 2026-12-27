@@ -130,20 +130,25 @@ def command_for(workspace, spec, stage, artifacts):
 
 def parse_official_summary(output):
     score = re.search(rf"^{CANDIDATE}\s+: Average Score: (\d+(?:\.\d+)?)%", output, re.M)
-    counts = re.findall(r"^ +([\w.]+) *: *[\d.]+% \((\d+)/(\d+) tests\)", output, re.M)
-    by_group = {
-        group: {"passed": int(passed), "tests": int(total)} for group, passed, total in counts
-    }
-    if (
-        not score
-        or not by_group
-        or len(counts) != len(by_group)
-        or any(
-            not 0 <= group["passed"] <= group["tests"] or not group["tests"]
-            for group in by_group.values()
-        )
-    ):
+    # Capture malformed percentages too, so a bad group cannot silently disappear.
+    counts = re.findall(r"^ +([\w.]+) *: *([^()\r\n]*) \((\d+)/(\d+) tests\)", output, re.M)
+    if not score or not counts:
         raise ValueError("Resumo oficial sem score válido ou com cobertura divergente do plano.")
+    by_group = {}
+    for group, percentage, passed_text, total_text in counts:
+        passed, total = int(passed_text), int(total_text)
+        if group in by_group or total == 0 or passed > total:
+            raise ValueError(
+                "Resumo oficial sem score válido ou com cobertura divergente do plano."
+            )
+        # Match the pinned evaluator's one-decimal formatting, including ties.
+        expected = f"{passed / total * 100:.1f}%"
+        if percentage != expected:
+            raise ValueError(
+                f"Percentual oficial divergente no grupo {group}: "
+                f"recebido {percentage!r}, esperado {expected} ({passed}/{total})."
+            )
+        by_group[group] = {"passed": passed, "tests": total}
     rate = sum(group["passed"] / group["tests"] for group in by_group.values()) / len(by_group)
     if abs(float(score[1]) - 100 * rate) > 0.05 + 1e-9:
         raise ValueError("Score oficial divergente da média das taxas de aprovação por grupo.")
