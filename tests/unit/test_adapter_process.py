@@ -155,17 +155,30 @@ def test_render_tools_are_available_through_cli(workspace, monkeypatch, dataset)
     assert installed == [(workspace, dataset)]
 
 
-def test_pipeline_does_not_reuse_core_cache_across_runs(tmp_path):
+@pytest.mark.parametrize("planner", ["", "relative", "absolute"])
+def test_pipeline_isolates_cache_and_output_but_preserves_planner(tmp_path, planner):
+    executable = Path("tools/fast-downward.py")
+    if planner == "absolute":
+        executable = tmp_path / "core" / executable
+    configured = str(executable) if planner else ""
     repo = tmp_path / "core"
+    (repo / executable).parent.mkdir(parents=True)
+    (repo / executable).write_text("planner")
     files = {
-        "backend/config/settings.py": "from types import SimpleNamespace\nsettings = SimpleNamespace(pipeline_engine='legacy')",
+        "backend/config/settings.py": (
+            "from types import SimpleNamespace\n"
+            f"settings = SimpleNamespace(pipeline_engine='pddl', pddl_execute_dry_run=False, pddl_fast_downward={configured!r})"
+        ),
         "backend/services/cache.py": "from pathlib import Path\nCACHE_DIR = Path('var/temp/cache')",
         "backend/service.py": """
 import hashlib
 from pathlib import Path
 from backend.services.cache import CACHE_DIR
+from backend.config.settings import settings
 
 async def process(source, mode):
+    if settings.pddl_fast_downward:
+        assert Path(settings.pddl_fast_downward).read_text() == "planner"
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     entry = CACHE_DIR / hashlib.sha256(source.read_bytes()).hexdigest()
     if not entry.exists():

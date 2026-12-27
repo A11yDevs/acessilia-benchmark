@@ -89,6 +89,9 @@ def main():
             if not hasattr(cache, "CACHE_DIR"):
                 raise RuntimeError("Não foi possível isolar o cache local do Core.")
             cache.CACHE_DIR = Path(temporary) / "cache"
+            planner = getattr(settings, "pddl_fast_downward", "")
+            if planner.strip():
+                settings.pddl_fast_downward = str(repo / Path(planner).expanduser())
             from backend.service import process
 
             # Core also writes var/output/canonical relative to the process cwd.
