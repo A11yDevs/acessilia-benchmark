@@ -11,6 +11,7 @@ from ..core.runs import (
     bound_manifest,
     dataset_signature,
     evaluation_binding,
+    inference_evidence,
     inference_system,
     load_plan,
     require_isolated_core_cache,
@@ -19,6 +20,7 @@ from ..core.runs import (
 )
 from ..core.scoring import dr_formula_scored_as_text
 from ..io import digest, local_path, read, verify_seal, write
+from ..reporting import account_cache_attempts
 
 
 def _dr_reclassified_formulas(artifacts, artifact_hashes):
@@ -54,6 +56,7 @@ def _load(workspace, name, profile):
     summary = read(artifacts / "summary.json")
     if summary.get("profile") != profile:
         raise ValueError("Perfil do relatório divergente.")
+    timings = None
     if profile == "runtime":
         verify_seal(destination / "inference.json")
         evidence = read(destination / "inference.json")
@@ -91,7 +94,10 @@ def _load(workspace, name, profile):
                 "prepare uma nova rodada e reavalie as previsões."
             )
         if binding["prediction_origin"]["kind"] == "acessilia":
-            hashes = bound_manifest(destination, binding)["evidence"]
+            manifest = bound_manifest(destination, binding)
+            hashes = manifest["evidence"]
+            if (summary.get("system") or {}).get("engine") == "structure":
+                timings = inference_evidence(destination, manifest)["cases"]
             if summary.get("system") != inference_system(destination, hashes["system.json"]):
                 raise ValueError("Sistema do relatório divergente da inferência.")
         summary["evaluator_runtime"] = execution.get("runtime_versions")
@@ -101,6 +107,8 @@ def _load(workspace, name, profile):
             summary["reclassified_formulas"] = _dr_reclassified_formulas(
                 artifacts, execution["artifacts_sha256"]
             )
+    if timings is not None and (summary.get("system") or {}).get("engine") == "structure":
+        account_cache_attempts(summary, timings)
     return plan, summary
 
 
@@ -303,7 +311,7 @@ def _remote_cache_warning(cache, other):
     if cache.get("hits"):
         reasons.append(f"respostas reutilizadas = {cache['hits']}")
     if cache.get("unknown"):
-        reasons.append("casos sem informação de reutilização")
+        reasons.append("tentativas sem informação de reutilização")
     if reasons:
         return (
             "Cache remoto de structure: "

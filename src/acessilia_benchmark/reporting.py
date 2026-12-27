@@ -439,7 +439,15 @@ def _case_quality_summary(destination, plan, artifacts, profile):
     return coverage, case_metrics, case_details, document_metrics
 
 
-def add_remote_cache(summary):
+def account_cache_attempts(summary, timings):
+    """Only successful final attempts have metadata, even in older sealed reports."""
+    cache = (summary.get("runtime") or {}).get("remote_cache")
+    if cache:
+        attempts = sum(row.get("attempts", 1) for row in timings)
+        cache["unknown"] = attempts - cache["hits"] - cache["misses"]
+
+
+def add_remote_cache(summary, timings):
     if (summary["system"] or {}).get("engine") == "structure":
         observations = [case.get("remote_cache", {}) for case in summary["processing"]["cases"]]
         policies = [item.get("requested_use_remote_cache") for item in observations]
@@ -449,8 +457,8 @@ def add_remote_cache(summary):
             "mixed_policy": True in policies and False in policies,
             "hits": hits.count(True),
             "misses": hits.count(False),
-            "unknown": hits.count(None),
         }
+        account_cache_attempts(summary, timings)
 
 
 def quality_runtime(timings):
@@ -551,7 +559,7 @@ def summarize(destination, plan, artifacts, metrics, profile, evaluation_binding
     )
     if timings is not None:
         summary["runtime"] = quality_runtime(timings)
-        add_remote_cache(summary)
+        add_remote_cache(summary, timings)
     worst = []
     observed = set()
     block_counts = {}
@@ -991,7 +999,7 @@ def summarize_runtime(destination, plan):
             "failures_by_kind": _failure_counts(rows),
         },
     }
-    add_remote_cache(summary)
+    add_remote_cache(summary, rows)
     artifacts = destination / "runtime-report"
     write(artifacts / "summary.json", summary)
     (artifacts / "report.md").write_text(

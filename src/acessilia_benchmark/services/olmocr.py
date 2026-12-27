@@ -186,7 +186,7 @@ def summarize(destination, plan, artifacts, tests, profile, binding):
     if timings is not None:
         summary["system"] = system
         summary["runtime"] = quality_runtime(timings)
-        add_remote_cache(summary)
+        add_remote_cache(summary, timings)
     write(artifacts / "summary.json", summary)
     title = (
         "AUTOVERIFICAÇÃO DO olmOCR-Bench COM MARKDOWN SINTÉTICO — NÃO É SCORE DO ACESSILIA"

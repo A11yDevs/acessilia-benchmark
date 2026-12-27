@@ -1068,3 +1068,45 @@ def test_structure_runtime_cache_gate(workspace, partial, monkeypatch, policies,
         assert exit_info.value.code == 1
     else:
         cli.main()
+
+
+def test_structure_resume_warns_for_timeout_without_cache_evidence(workspace, partial, monkeypatch):
+    outcomes = iter([ProcessResult(124, 10, True), ProcessResult(0, 2, False)])
+
+    def generate(command, log, **kwargs):
+        result = next(outcomes)
+        if not result.timed_out:
+            target = Path(command[command.index("--output") + 1])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("generated")
+            write(
+                target.with_suffix(".metadata.json"),
+                {
+                    "technical_warnings": [],
+                    "processing_diagnostics": {"pddl_formula_diagnostics": {}},
+                    "structure_execution": {
+                        "requested_use_remote_cache": True,
+                        "provenance": {"cache_hit": False},
+                    },
+                },
+            )
+        return result
+
+    monkeypatch.setattr(inference, "run_logged", generate)
+    dst, _ = prepare(workspace, "omnidocbench", "retry", workspace.data, 1, 42)
+    args = dict(engine="structure", provider="docling")
+    with pytest.raises(ValueError, match="incompleta"):
+        inference.predict(workspace, "retry", workspace.root, None, **args)
+    inference.predict(workspace, "retry", workspace.root, None, resume=True, **args)
+    report = dst / "runtime-report/summary.json"
+    summary = read(report)
+    assert summary["runtime"]["total_seconds"] == 12
+    cache = summary["runtime"]["remote_cache"]
+    assert cache["misses"] == cache["unknown"] == 1
+    # A sealed report from before retry accounting should still warn.
+    cache["unknown"] = 0
+    write(report, summary)
+    seal(report)
+    result = comparison.compare(workspace, "retry", "retry", "runtime")
+    assert set(result["cache_warnings"]) == {"base", "candidate"}
+    assert result["runtime"]["candidate"]["remote_cache"]["unknown"] == 1
