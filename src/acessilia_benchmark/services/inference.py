@@ -192,14 +192,14 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
     write(evidence_path, evidence)
     completed = False
 
-    def checkpoint():
-        write(evidence_path, evidence)
+    def checkpoint(snapshot):
+        write(evidence_path, snapshot)
         seal(evidence_path)
         (destination / "timings.jsonl").write_text(
-            "".join(json.dumps(row) + "\n" for row in evidence["cases"]), encoding="utf-8"
+            "".join(json.dumps(row) + "\n" for row in snapshot["cases"]), encoding="utf-8"
         )
 
-    checkpoint()
+    checkpoint(evidence)
     try:
         for case in plan["cases"]:
             if previous.get(case["id"], {}).get("status") == "ok":
@@ -233,15 +233,19 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
                 "failed_attempts": prior.get("failed_attempts", 0),
                 "failure_kinds": _accumulate_failure_kinds(prior, None),
             }
-            previous[case["id"]] = row
-            evidence["cases"] = list(previous.values())
-            checkpoint()
+            # Persist a recovery snapshot, but keep the last committed rows in memory
+            # if Ctrl+C interrupts this write before the subprocess call.
+            pending = list({**previous, case["id"]: row}.values())
+            checkpoint({**evidence, "cases": pending})
             started = monotonic()
             try:
                 result = run_logged(command, log, timeout=timeout, env=environment)
             except BaseException:
                 row["seconds"] += monotonic() - started
                 raise
+            finally:
+                previous[case["id"]] = row
+                evidence["cases"] = pending
             status = (
                 "timeout"
                 if result.timed_out
@@ -267,7 +271,7 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
                     else None,
                 }
             )
-            checkpoint()
+            checkpoint(evidence)
             print(f"{status}: {case['id']} ({result.seconds:.1f}s)", flush=True)
         load_plan(workspace, name)
         completed = len(evidence["cases"]) == len(plan["cases"]) and all(
@@ -277,7 +281,7 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
         for row in evidence["cases"]:
             _mark_interrupted(row)
         evidence["status"] = "ok" if completed else "failed"
-        checkpoint()
+        checkpoint(evidence)
         summarize_runtime(destination, plan)
     if not completed:
         raise ValueError(

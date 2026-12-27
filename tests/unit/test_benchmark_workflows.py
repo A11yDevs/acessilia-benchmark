@@ -1136,3 +1136,56 @@ def test_structure_resume_warns_for_attempt_without_cache_evidence(
     result = comparison.compare(workspace, "retry", "retry", "runtime")
     assert set(result["cache_warnings"]) == {"base", "candidate"}
     assert result["runtime"]["candidate"]["remote_cache"]["unknown"] == 1
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_interrupted_prelaunch_checkpoint_preserves_prior_attempts(
+    workspace, partial, monkeypatch, retry
+):
+    dst, _ = prepare(workspace, "omnidocbench", "prelaunch", workspace.data, 1, 42)
+    args = dict(engine="structure", provider="docling")
+    calls = []
+
+    def generate(command, log, **kwargs):
+        calls.append(command)
+        if retry and len(calls) == 1:
+            return ProcessResult(124, 10, True)
+        target = Path(command[command.index("--output") + 1])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("generated")
+        write(
+            target.with_suffix(".metadata.json"),
+            {
+                "technical_warnings": [],
+                "processing_diagnostics": {"pddl_formula_diagnostics": {}},
+                "structure_execution": {
+                    "requested_use_remote_cache": True,
+                    "provenance": {"cache_hit": False},
+                },
+            },
+        )
+        return ProcessResult(0, 2)
+
+    monkeypatch.setattr(inference, "run_logged", generate)
+    if retry:
+        with pytest.raises(ValueError, match="incompleta"):
+            inference.predict(workspace, "prelaunch", workspace.root, None, **args)
+    prior = read(dst / "inference.json")["cases"] if retry else []
+
+    def interrupt_checkpoint(path):
+        seal(path)
+        if any(row["status"] == "running" for row in read(path)["cases"]):
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(inference, "seal", interrupt_checkpoint)
+        with pytest.raises(KeyboardInterrupt):
+            inference.predict(workspace, "prelaunch", workspace.root, None, resume=retry, **args)
+    assert read(dst / "inference.json")["cases"] == prior
+    inference.predict(workspace, "prelaunch", workspace.root, None, resume=True, **args)
+    result = comparison.compare(workspace, "prelaunch", "prelaunch", "runtime")
+    runtime = result["runtime"]["candidate"]
+    assert runtime["inference_calls"] == len(calls) == 1 + int(retry)
+    assert runtime["failed_calls"] == runtime["remote_cache"]["unknown"] == int(retry)
+    assert runtime["total_seconds"] == (12 if retry else 2)
+    assert bool(result["cache_warnings"]) is retry
