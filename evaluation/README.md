@@ -471,10 +471,13 @@ Só a tentativa final bem-sucedida de cada caso possui metadados de cache.
 As tentativas anteriores entram em `unknown`, inclusive quando a comparação
 recalcula a contagem de relatórios antigos com base nos tempos selados.
 
-Antes de iniciar o subprocesso, o Benchmark registra a tentativa em disco.
-Uma interrupção por Ctrl+C preserva o tempo medido até a interrupção. Se o
-processo terminar sem salvar o resultado, a retomada conta a tentativa como
-falha e mantém apenas o tempo já registrado. Para `structure`, nos dois casos
+Antes de iniciar o subprocesso, o Benchmark salva um registro provisório.
+Se Ctrl+C interromper essa gravação, a rodada mantém a contagem anterior.
+Durante a execução, Ctrl+C preserva o tempo decorrido. Após o retorno do
+subprocesso, uma interrupção ao conferir os arquivos preserva a duração
+informada pelo subprocesso. Se o processo terminar abruptamente, sem executar
+a finalização, a retomada conta a tentativa pendente como falha e mantém
+apenas o tempo já salvo. Para `structure`, nos dois casos
 a tentativa interrompida entra em `unknown`.
 
 Por exemplo, se um caso expirar após 10 segundos e a retomada terminar em

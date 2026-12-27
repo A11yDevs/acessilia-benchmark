@@ -1070,6 +1070,23 @@ def test_structure_runtime_cache_gate(workspace, partial, monkeypatch, policies,
         cli.main()
 
 
+def _write_structure_prediction(command):
+    target = Path(command[command.index("--output") + 1])
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("generated")
+    write(
+        target.with_suffix(".metadata.json"),
+        {
+            "technical_warnings": [],
+            "processing_diagnostics": {"pddl_formula_diagnostics": {}},
+            "structure_execution": {
+                "requested_use_remote_cache": True,
+                "provenance": {"cache_hit": False},
+            },
+        },
+    )
+
+
 @pytest.mark.parametrize("mode", ["timeout", "keyboard-interrupt", "hard-stop"])
 def test_structure_resume_warns_for_attempt_without_cache_evidence(
     workspace, partial, monkeypatch, mode
@@ -1088,20 +1105,7 @@ def test_structure_resume_warns_for_attempt_without_cache_evidence(
             assert json.loads(pending["inference.json"])["cases"][0]["status"] == "running"
             raise KeyboardInterrupt
         if not result.timed_out:
-            target = Path(command[command.index("--output") + 1])
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text("generated")
-            write(
-                target.with_suffix(".metadata.json"),
-                {
-                    "technical_warnings": [],
-                    "processing_diagnostics": {"pddl_formula_diagnostics": {}},
-                    "structure_execution": {
-                        "requested_use_remote_cache": True,
-                        "provenance": {"cache_hit": False},
-                    },
-                },
-            )
+            _write_structure_prediction(command)
         return result
 
     monkeypatch.setattr(inference, "run_logged", generate)
@@ -1150,20 +1154,7 @@ def test_interrupted_prelaunch_checkpoint_preserves_prior_attempts(
         calls.append(command)
         if retry and len(calls) == 1:
             return ProcessResult(124, 10, True)
-        target = Path(command[command.index("--output") + 1])
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("generated")
-        write(
-            target.with_suffix(".metadata.json"),
-            {
-                "technical_warnings": [],
-                "processing_diagnostics": {"pddl_formula_diagnostics": {}},
-                "structure_execution": {
-                    "requested_use_remote_cache": True,
-                    "provenance": {"cache_hit": False},
-                },
-            },
-        )
+        _write_structure_prediction(command)
         return ProcessResult(0, 2)
 
     monkeypatch.setattr(inference, "run_logged", generate)
@@ -1189,3 +1180,38 @@ def test_interrupted_prelaunch_checkpoint_preserves_prior_attempts(
     assert runtime["failed_calls"] == runtime["remote_cache"]["unknown"] == int(retry)
     assert runtime["total_seconds"] == (12 if retry else 2)
     assert bool(result["cache_warnings"]) is retry
+
+
+@pytest.mark.parametrize("suffix", [".md", ".metadata.json"])
+def test_interrupt_during_finalization_keeps_subprocess_seconds(
+    workspace, partial, monkeypatch, suffix
+):
+    dst, _ = prepare(workspace, "omnidocbench", "finalize", workspace.data, 1, 42)
+    args = dict(engine="structure", provider="docling")
+    durations = iter([10, 2])
+
+    def generate(command, log, **kwargs):
+        _write_structure_prediction(command)
+        return ProcessResult(0, next(durations))
+
+    def interrupt_hash(path):
+        if path.name.endswith(suffix) and dst / "predictions" in path.parents:
+            raise KeyboardInterrupt
+        return digest(path)
+
+    monkeypatch.setattr(inference, "run_logged", generate)
+    with monkeypatch.context() as patch:
+        patch.setattr(inference, "digest", interrupt_hash)
+        with pytest.raises(KeyboardInterrupt):
+            inference.predict(workspace, "finalize", workspace.root, None, **args)
+    row = read(dst / "inference.json")["cases"][0]
+    assert row["status"] == "failed"
+    assert row["seconds"] == 10
+    assert row["prediction_sha256"] is row["metadata_sha256"] is None
+    inference.predict(workspace, "finalize", workspace.root, None, resume=True, **args)
+    result = comparison.compare(workspace, "finalize", "finalize", "runtime")
+    runtime = result["runtime"]["candidate"]
+    assert runtime["total_seconds"] == 12
+    assert runtime["inference_calls"] == 2
+    assert runtime["failed_calls"] == runtime["remote_cache"]["unknown"] == 1
+    assert result["processing_review"] and result["cache_warnings"]

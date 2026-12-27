@@ -243,6 +243,9 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
             except BaseException:
                 row["seconds"] += monotonic() - started
                 raise
+            else:
+                # Keep measured time even if finalizing the prediction is interrupted.
+                row["seconds"] += result.seconds
             finally:
                 previous[case["id"]] = row
                 evidence["cases"] = pending
@@ -261,7 +264,6 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
                 {
                     "status": status,
                     "returncode": result.returncode,
-                    "seconds": row["seconds"] + result.seconds,
                     "failed_attempts": row["failed_attempts"] + int(status != "ok"),
                     "failure_kind": failure,
                     "failure_kinds": _accumulate_failure_kinds(row, failure),
