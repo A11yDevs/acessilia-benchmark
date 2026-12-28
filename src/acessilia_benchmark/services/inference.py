@@ -3,7 +3,9 @@
 import hashlib
 import json
 import os
+import secrets
 import shutil
+import tempfile
 from functools import partial
 from pathlib import Path
 
@@ -14,6 +16,13 @@ from ..core.workspace import Workspace
 from ..io import digest, local_path, read, seal, verify_seal, write
 from ..processes import ProcessTiming, git, run_logged, validate_timeout
 from ..reporting import summarize_runtime
+from .checkpoints import (
+    checkpoint,
+    checkpoint_pending,
+    launch_receipt_path,
+    recover_checkpoint,
+    resolve_launch_checkpoint,
+)
 from .doctor import resolve_python
 from .toolbox import check_toolbox, read_toolbox_settings
 
@@ -31,11 +40,11 @@ def predict(
 ) -> None:
     validate_timeout(timeout)
     destination, _ = load_plan(workspace, name)
-    with prediction_lock(destination):
-        _predict(workspace, name, repo, python, timeout, engine, provider, resume)
+    with prediction_lock(destination) as lock_fd:
+        _predict(workspace, name, repo, python, timeout, engine, provider, resume, lock_fd)
 
 
-def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
+def _predict(workspace, name, repo, python, timeout, engine, provider, resume, lock_fd):
     if engine not in {"pipeline", "structure"} or (provider and engine != "structure"):
         raise ValueError("Provider explícito requer --engine structure.")
     if engine == "structure" and not provider:
@@ -129,6 +138,29 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
     previous = {}
     attempt = 1
     if resume:
+        recover_checkpoint(destination)
+        if not evidence_path.exists():
+            if any(
+                (destination / path).exists()
+                for path in (
+                    "inference.json.sha256",
+                    "timings.jsonl",
+                    "predictions",
+                    "attempts",
+                    "prediction-manifest.json",
+                )
+            ):
+                raise ValueError("Evidência de inferência incompleta; restaure a rodada original.")
+            if read(destination / "system.json") != system:
+                raise ValueError("Core, ambiente ou configuração mudou; prepare outra rodada.")
+            save_initial = {
+                "status": "running",
+                "cases": [],
+                "plan_sha256": digest(destination / "plan.json"),
+                "system_sha256": digest(destination / "system.json"),
+                "attempt": 1,
+            }
+            checkpoint(destination, save_initial, seal_file=seal)
         verify_seal(evidence_path)
         evidence = read(evidence_path)
         if evidence.get("plan_sha256") != digest(destination / "plan.json"):
@@ -163,16 +195,15 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
             validate_predictions(destination, plan)
             print("Rodada já concluída e validada; nenhuma inferência repetida.")
             return
-        attempt = evidence.get("attempt", 1) + 1
-        archive = destination / "attempts" / str(attempt - 1)
-        archive.mkdir(parents=True, exist_ok=False)
-        for filename in ("inference.json", "inference.json.sha256", "timings.jsonl"):
-            shutil.copyfile(destination / filename, archive / filename)
+        prior_attempt = evidence.get("attempt", 1)
+        has_prior_calls = any(row.get("attempts", 0) > 0 for row in rows)
+        attempt = prior_attempt + 1 if has_prior_calls else prior_attempt
+        if has_prior_calls:
+            _archive_checkpoint(destination, prior_attempt)
     else:
-        if evidence_path.exists():
+        if evidence_path.exists() or checkpoint_pending(destination):
             raise ValueError("Inferência já iniciada; use --resume.")
         write(destination / "system.json", system)
-    output.mkdir(exist_ok=resume)
     environment = os.environ.copy()
     environment.update(
         {
@@ -189,18 +220,22 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
         "system_sha256": digest(destination / "system.json"),
         "attempt": attempt,
     }
-    write(evidence_path, evidence)
     completed = False
 
-    def checkpoint(snapshot):
-        write(evidence_path, snapshot)
-        seal(evidence_path)
-        (destination / "timings.jsonl").write_text(
-            "".join(json.dumps(row) + "\n" for row in snapshot["cases"]), encoding="utf-8"
-        )
+    def save_checkpoint(snapshot, token=None):
+        checkpoint(destination, snapshot, seal_file=seal, launch_token=token)
 
-    checkpoint(evidence)
+    def save_started_checkpoint(snapshot):
+        if timing is not None:
+            timing.launched = True
+        save_checkpoint(snapshot)
+
+    save_checkpoint(evidence)
+    output.mkdir(exist_ok=resume)
     timing = None
+    pending = None
+    prior = {}
+    launch_token = None
     try:
         for case in plan["cases"]:
             if previous.get(case["id"], {}).get("status") == "ok":
@@ -234,8 +269,14 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
                 "failed_attempts": prior.get("failed_attempts", 0),
                 "failure_kinds": _accumulate_failure_kinds(prior, None),
             }
-            # Keep the last sealed history until Popen confirms a child exists.
+            # A durable intent precedes Popen, and its receipt confirms exec.
             pending = list({**previous, case["id"]: row}.values())
+            launch_token = secrets.token_hex(16)
+            receipt = launch_receipt_path(destination, launch_token)
+            receipt.parent.mkdir(exist_ok=True)
+            # Persist the intent before Popen can create any child. The launch
+            # wrapper writes a durable matching receipt immediately before exec.
+            save_checkpoint({**evidence, "cases": pending}, launch_token)
             timing = ProcessTiming()
             result = run_logged(
                 command,
@@ -243,12 +284,26 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
                 timeout=timeout,
                 env=environment,
                 timing=timing,
-                on_started=partial(checkpoint, {**evidence, "cases": pending}),
+                on_started=partial(save_started_checkpoint, {**evidence, "cases": pending}),
+                pass_fds=(lock_fd,),
+                launch_receipt=receipt,
+                launch_token=launch_token,
             )
+            launched = resolve_launch_checkpoint(
+                destination, launch_token, assume_launched=getattr(result, "launched", True)
+            )
+            if not launched:
+                evidence["cases"] = list(previous.values())
+                timing = None
+                save_checkpoint(evidence)
+                launch_token = None
+                raise ValueError(
+                    "Inferência interrompida antes do lançamento do subprocesso; "
+                    "nenhuma tentativa foi contabilizada."
+                )
             row["seconds"] = prior.get("seconds", 0) + result.seconds
             previous[case["id"]] = row
             evidence["cases"] = pending
-            timing = None
             status = (
                 "timeout"
                 if result.timed_out
@@ -273,7 +328,9 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
                     else None,
                 }
             )
-            checkpoint(evidence)
+            save_checkpoint(evidence)
+            timing = None
+            launch_token = None
             print(f"{status}: {case['id']} ({result.seconds:.1f}s)", flush=True)
         load_plan(workspace, name)
         completed = len(evidence["cases"]) == len(plan["cases"]) and all(
@@ -282,13 +339,25 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
     finally:
         # Recover even if Ctrl+C interrupted the return or the normal commit above.
         # Derive the total from the prior row so recovery cannot add time twice.
-        if timing is not None and timing.seconds is not None:
-            row["seconds"] = prior.get("seconds", 0) + timing.seconds
+        launched = (
+            resolve_launch_checkpoint(
+                destination,
+                launch_token,
+                assume_launched=timing is not None and getattr(timing, "launched", False),
+            )
+            if launch_token is not None
+            else False
+        )
+        if launched and pending is not None:
             evidence["cases"] = pending
+            if timing is not None and timing.seconds is not None:
+                row["seconds"] = prior.get("seconds", 0) + timing.seconds
+        elif not launched and pending is not None:
+            evidence["cases"] = list(previous.values())
         for row in evidence["cases"]:
-            _mark_interrupted(row)
+            _mark_interrupted(row, timed_out=timing is not None and timing.timed_out)
         evidence["status"] = "ok" if completed else "failed"
-        checkpoint(evidence)
+        save_checkpoint(evidence)
         summarize_runtime(destination, plan)
     if not completed:
         raise ValueError(
@@ -297,14 +366,36 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume):
     freeze_predictions(destination, plan, {"kind": "acessilia", "label": system["commit"]})
 
 
-def _mark_interrupted(row):
+def _archive_checkpoint(destination: Path, attempt: int) -> None:
+    """Publish the previous checkpoint atomically, including on a repeated resume."""
+    archives = destination / "attempts"
+    archives.mkdir(exist_ok=True)
+    archive = archives / str(attempt)
+    names = ("inference.json", "inference.json.sha256", "timings.jsonl")
+    if archive.exists():
+        if any(
+            not (archive / name).is_file() or digest(archive / name) != digest(destination / name)
+            for name in names
+        ):
+            raise ValueError("Arquivo da tentativa anterior divergente.")
+        return
+    with tempfile.TemporaryDirectory(dir=archives) as temporary:
+        stage = Path(temporary) / "checkpoint"
+        stage.mkdir()
+        for name in names:
+            shutil.copyfile(destination / name, stage / name)
+        stage.rename(archive)
+
+
+def _mark_interrupted(row, *, timed_out=False):
     if row["status"] == "running":
+        failure = "benchmark_timeout" if timed_out else "process_failed"
         row.update(
-            status="failed",
+            status="timeout" if timed_out else "failed",
             returncode=None,
             failed_attempts=row["failed_attempts"] + 1,
-            failure_kind="process_failed",
-            failure_kinds=_accumulate_failure_kinds(row, "process_failed"),
+            failure_kind=failure,
+            failure_kinds=_accumulate_failure_kinds(row, failure),
             prediction_sha256=None,
             metadata_sha256=None,
         )

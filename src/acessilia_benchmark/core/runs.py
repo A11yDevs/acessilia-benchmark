@@ -495,7 +495,9 @@ def prediction_lock(destination):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ValueError("Outra inferência ou importação está usando esta rodada.") from error
-        yield
+        # The inference child may inherit this same open file description.
+        # Closing the parent copy then keeps the lock held until the child exits.
+        yield lock.fileno()
 
 
 def import_predictions(workspace, name, source, label):
@@ -505,6 +507,24 @@ def import_predictions(workspace, name, source, label):
 
 
 def _import_predictions(destination, plan, source, label):
+    if (destination / ".inference-checkpoint.json").exists():
+        raise ValueError(
+            "Checkpoint de inferência pendente. Execute --resume antes de importar previsões."
+        )
+    if any(
+        (destination / marker).exists()
+        for marker in (
+            "system.json",
+            "inference.json",
+            "inference.json.sha256",
+            "timings.jsonl",
+            "attempts",
+            ".inference-launches",
+        )
+    ):
+        raise ValueError(
+            "Inferência já inicializada. Execute --resume antes de importar previsões."
+        )
     if plan["fixture"]:
         raise ValueError("Não importe previsões em uma autoverificação.")
     source_manifest = None

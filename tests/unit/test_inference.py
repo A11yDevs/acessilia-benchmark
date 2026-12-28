@@ -59,7 +59,9 @@ def test_inference_records_evidence_and_blocks_partial_results(
     monkeypatch.setattr(inference, "resolve_python", lambda *args: (tmp_path / "python", {}))
     monkeypatch.setattr(inference, "git", lambda *args: "commit" if "rev-parse" in args else "")
 
-    def run(command, log, *, timeout, env, timing, on_started):
+    def run(
+        command, log, *, timeout, env, timing, on_started, pass_fds, launch_receipt, launch_token
+    ):
         on_started()
         assert command[1].endswith("/acessilia_benchmark/adapters/acessilia.py")
         assert Path(command[1]).is_file()
@@ -125,7 +127,9 @@ def test_resume_preserves_provider_failures_after_eventual_success(
     monkeypatch.setattr(inference, "git", lambda *args: "commit" if "rev-parse" in args else "")
     calls = iter((error, None))
 
-    def run(command, log, *, timeout, env, timing, on_started):
+    def run(
+        command, log, *, timeout, env, timing, on_started, pass_fds, launch_receipt, launch_token
+    ):
         on_started()
         error = next(calls)
         if error:

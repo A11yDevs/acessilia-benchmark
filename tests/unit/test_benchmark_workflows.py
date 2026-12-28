@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+import acessilia_benchmark.processes as processes
 from acessilia_benchmark.core.runs import (
     ISOLATED_CORE_CACHE,
     dataset_identity,
@@ -1233,7 +1234,7 @@ def test_interrupt_during_finalization_keeps_subprocess_seconds(
 
 
 @pytest.mark.parametrize("event_at_interrupt", ["constructor", "line", "return"])
-def test_interrupt_after_popen_or_at_return_counts_attempt(
+def test_interrupt_before_or_after_receipt_counts_only_confirmed_launches(
     workspace, partial, monkeypatch, event_at_interrupt
 ):
     prepare(workspace, "omnidocbench", "launch", workspace.data, 1, 42)
@@ -1283,11 +1284,14 @@ def test_interrupt_after_popen_or_at_return_counts_attempt(
 
     result = comparison.compare(workspace, "launch", "launch", "runtime")
     runtime = result["runtime"]["candidate"]
-    assert runtime["inference_calls"] == len(children) == 2
+    confirmed_before_interrupt = event_at_interrupt == "return"
+    assert len(children) == 2
+    assert runtime["inference_calls"] == 1 + int(confirmed_before_interrupt)
     if durations:
         assert runtime["total_seconds"] == sum(durations)
-    assert runtime["failed_calls"] == runtime["remote_cache"]["unknown"] == 1
-    assert result["processing_review"] and result["cache_warnings"]
+    failures = int(confirmed_before_interrupt)
+    assert runtime["failed_calls"] == runtime["remote_cache"]["unknown"] == failures
+    assert bool(result["processing_review"]) is bool(result["cache_warnings"]) is bool(failures)
 
 
 @pytest.mark.parametrize("stage", ["killpg", "wait"])
@@ -1316,7 +1320,8 @@ def test_interrupt_during_timeout_cleanup_keeps_attempt(workspace, partial, monk
 
     def generate(command, log, **kwargs):
         if not interrupted:
-            kwargs["timeout"] = 0.05
+            # Allow the launcher to confirm exec before interrupting cleanup.
+            kwargs["timeout"] = 0.4
             return run_logged([sys.executable, "-c", "import time; time.sleep(5)"], log, **kwargs)
         _write_structure_prediction(command)
         return ProcessResult(0, 2)
@@ -1325,6 +1330,14 @@ def test_interrupt_during_timeout_cleanup_keeps_attempt(workspace, partial, monk
     with monkeypatch.context() as patch:
         patch.setattr(os, "killpg", interrupt_killpg)
         patch.setattr(subprocess.Popen, "wait", interrupt_cleanup)
+        if stage == "killpg":
+            kill_and_wait = processes._kill_and_wait
+
+            def record_cleanup(child):
+                launched.append(child)
+                return kill_and_wait(child)
+
+            patch.setattr(processes, "_kill_and_wait", record_cleanup)
         with pytest.raises(KeyboardInterrupt):
             inference.predict(workspace, "cleanup", workspace.root, None, **args)
     try:
@@ -1351,7 +1364,9 @@ def test_interrupt_while_committing_retry_does_not_double_count(workspace, parti
 
     def generate(command, log, **kwargs):
         result = next(outcomes)
+        kwargs["on_started"]()
         kwargs["timing"].seconds = result.seconds
+        kwargs["timing"].timed_out = result.timed_out
         if not result.timed_out:
             _write_structure_prediction(command)
         return result
@@ -1441,10 +1456,16 @@ def test_interrupt_during_confirmed_launch_checkpoint(workspace, partial, monkey
         with pytest.raises(ValueError, match="incompleta"):
             predict(False)
 
+    running_checkpoints = []
+
     def interrupt_checkpoint(path):
         seal(path)
         if any(row["status"] == "running" for row in read(path)["cases"]):
-            raise KeyboardInterrupt
+            running_checkpoints.append(None)
+            # The first running snapshot is the pre-Popen intent. Interrupt
+            # the second snapshot, which follows the launch receipt and ACK.
+            if len(running_checkpoints) % 2 == 0:
+                raise KeyboardInterrupt
 
     def launch(command, log, **kwargs):
         return run_logged([sys.executable, "-c", "pass"], log, **kwargs)
@@ -1470,11 +1491,15 @@ def test_slow_checkpoint_does_not_extend_process_deadline(
     delay = 0.5 if overruns else 0
     checkpoint_duration = timeout + 0.6
     observed = []
+    running_checkpoints = []
 
     def slow_seal(path):
         if any(row["status"] == "running" for row in read(path)["cases"]):
-            time.sleep(checkpoint_duration)
-            observed.append(marker.exists())
+            running_checkpoints.append(None)
+            # Skip the pre-launch intent and delay the post-ACK checkpoint.
+            if len(running_checkpoints) % 2 == 0:
+                time.sleep(checkpoint_duration)
+                observed.append(marker.exists())
         seal(path)
 
     def generate(command, log, **kwargs):
