@@ -383,6 +383,7 @@ def compare(
         "failures",
         "timeouts",
         "inference_calls",
+        "uncertain_calls",
         "failed_calls",
         "success_rate",
         "successful_pages_per_minute",

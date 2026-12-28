@@ -461,6 +461,11 @@ def add_remote_cache(summary, timings):
         account_cache_attempts(summary, timings)
 
 
+def _uncertain_calls(timings):
+    """Count launches that may have occurred before a crash."""
+    return sum(row.get("uncertain_attempts", 0) for row in timings)
+
+
 def quality_runtime(timings):
     seconds = sorted(row["seconds"] for row in timings)
     if not seconds:
@@ -468,6 +473,7 @@ def quality_runtime(timings):
     total = sum(seconds)
     return {
         "cases": len(timings),
+        "uncertain_calls": _uncertain_calls(timings),
         "failures": sum(t["status"] != "ok" for t in timings),
         "total_seconds": total,
         "p50_seconds_per_window": seconds[math.ceil(len(seconds) * 0.5) - 1],
@@ -982,6 +988,7 @@ def summarize_runtime(destination, plan):
         },
         "runtime": {
             "inference_calls": sum(row.get("attempts", 1) for row in rows),
+            "uncertain_calls": _uncertain_calls(rows),
             "failed_calls": sum(
                 row.get("failed_attempts", int(row["status"] != "ok")) for row in rows
             ),
@@ -1013,6 +1020,8 @@ def summarize_runtime(destination, plan):
         "Tempos incluem startup do processo, preparação da entrada, cache e serviços; "
         "não medem apenas o modelo nem GPU-hora. Tempos e percentis acumulam todas "
         "as tentativas por caso, incluindo falhas, timeouts e retomadas. "
+        "uncertain_calls indica tentativas que podem ter iniciado antes de uma interrupção. "
+        "Elas entram em inference_calls e failed_calls como estimativas conservadoras. "
         "`failures_by_kind` classifica falhas por assinaturas conhecidas nos logs, sem expor o texto bruto; "
         "assinaturas não reconhecidas ficam como `process_failed`. "
         "Páginas na vazão contam ocorrências nas janelas; janelas vizinhas podem "
