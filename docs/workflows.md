@@ -168,11 +168,16 @@ válidas, metadados, código do Core, adaptador, dependências e interpretador;
 mudanças exigem uma nova rodada. Logs e tentativas anteriores são preservados,
 e os tempos acumulam as chamadas de todas as tentativas. Duas inferências
 simultâneas na mesma rodada são bloqueadas. Checkpoints são gravados por caso;
-uma interrupção durante a gravação pode exigir inspeção. Rodadas antigas sem
+a retomada recupera o checkpoint interrompido. Se o processo parar entre o
+registro da intenção e a confirmação do lançamento, a tentativa pode ter
+ocorrido. Nesse caso, ela é preservada como incerta. Rodadas antigas sem
 hashes por caso não podem ser retomadas com segurança.
 
 O relatório runtime inclui chamadas, falhas, estado final e tempo acumulado por
-caso. `failures_by_kind` acumula todas as tentativas e separa timeout do processo
+caso. `uncertain_calls` indica lançamentos sem confirmação após uma interrupção.
+Essas tentativas entram conservadoramente em `inference_calls` e `failed_calls`.
+A contagem de lançamentos não comprova chamadas ao provedor.
+`failures_by_kind` acumula todas as tentativas e separa timeout do processo
 benchmark, timeout do provider, provider indisponível e falha não classificada.
 Essa classificação usa assinaturas conhecidas nos logs; o texto bruto do log não
 é copiado para os relatórios, e `compare --profile runtime` mostra os deltas por

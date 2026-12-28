@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from ..core import olmocr
 from ..core.runs import freeze_predictions, prepare
 from ..core.workspace import Workspace
 from ..io import local_path, read
@@ -14,7 +15,9 @@ def smoke(workspace: Workspace, dataset, name, data_dir, window_size=2):
     )
     pages = read(destination / "ground-truth.json") if dataset == "omnidocbench" else None
     for index, case in enumerate(plan["cases"]):
-        if pages is None:
+        if dataset == olmocr.DATASET:
+            content = "Previsão sintética para autoverificação.\n\n$x^2 + 1$\n"
+        elif pages is None:
             content = "\n\n".join(Path(path).read_text() for path in case["reference_markdown"])
         else:
             blocks = sorted(
@@ -40,7 +43,8 @@ def smoke(workspace: Workspace, dataset, name, data_dir, window_size=2):
         target = local_path(destination / "predictions", case["prediction"])
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
-    freeze_predictions(
-        destination, plan, {"kind": "selfcheck", "label": "references, not model inference"}
+    source = (
+        "synthetic Markdown" if dataset == olmocr.DATASET else "references, not model inference"
     )
+    freeze_predictions(destination, plan, {"kind": "selfcheck", "label": source})
     evaluate(workspace, name, "basic")

@@ -15,6 +15,7 @@ datasets/**
 evaluation/**
 !evaluation/pyproject.toml
 !evaluation/render-tools.lock.json
+!evaluation/olmocr-requirements.txt
 **/__pycache__/
 **/*.py[cod]
 **/*.egg-info/

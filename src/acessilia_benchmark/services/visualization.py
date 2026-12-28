@@ -398,6 +398,46 @@ def render_evaluation_html(summary, plan):
     return _page(heading, body)
 
 
+def olmocr_processing_lines(summary):
+    processing = summary["processing"]
+    yield f"Estado: {processing['status']}"
+    cache = summary.get("runtime", {}).get("remote_cache")
+    if cache:
+        yield (
+            f"Cache remoto de structure: hits={cache['hits']}, misses={cache['misses']}, "
+            f"tentativas desconhecidas={cache['unknown']}, "
+            f"uso solicitado={cache['requested_use_remote_cache']}, "
+            f"políticas mistas={cache['mixed_policy']}"
+        )
+    for case in processing["cases"]:
+        messages = [*(case.get("warnings") or []), *case.get("signals", [])]
+        if messages or case["status"] == "unknown":
+            yield f"{case['id']}: " + " · ".join(messages or [case["status"]])
+
+
+def render_olmocr_html(summary, plan, title):
+    origin = summary["prediction_origin"]
+    rows = [
+        (group, row["passed"], row["tests"], _score_meter(row["passed"] / row["tests"], 1))
+        for group, row in sorted(summary["by_group"].items())
+    ]
+    details = (
+        '<a href="failed-tests.jsonl">Testes que falharam</a>'
+        if any(row["passed"] < row["tests"] for row in summary["by_group"].values())
+        else ""
+    )
+    body = f"""<h1>{_text(title)}</h1>
+<p>{len(plan["cases"])} PDFs · revisão {_text(plan["dataset_revision"])} ·
+perfil {_text(summary["profile"])} · previsões {_text(origin.get("label", origin["kind"]))}</p>
+<h2>Score oficial da Ai2</h2>
+<p>{summary["overall"]:.1f}% · média das taxas de aprovação por grupo</p>
+{_table(("Grupo", "Aprovados", "Total", "Taxa"), rows)}
+<h2>Processamento e cache</h2>
+<ul>{"".join(f"<li>{_text(line)}</li>" for line in olmocr_processing_lines(summary))}</ul>
+<p><a href="evaluator.log">Saída do avaliador oficial</a> {details}</p>"""
+    return _page(title, body)
+
+
 def render_comparison_html(result):
     """Render aggregate, group, document, case and provenance details offline."""
     globals_ = _metric_rows(result, "global")
@@ -406,9 +446,14 @@ def render_comparison_html(result):
     runtime = result.get("runtime_deltas", {})
     runtime_section = (
         "<h2>Variações de execução</h2>"
+        + "".join(
+            f"<p><strong>{label}</strong> {_text(result['cache_warnings'][side])}</p>"
+            for side, label in (("base", "Base"), ("candidate", "Candidata"))
+            if side in result.get("cache_warnings", {})
+        )
         + _pre(runtime)
         + "<p>Tempo e falhas são relatados separadamente das métricas de qualidade.</p>"
-        if result.get("profile") == "runtime"
+        if result.get("profile") == "runtime" or result.get("cache_warnings")
         else ""
     )
     global_chart = _aggregate_chart(globals_, tolerance)

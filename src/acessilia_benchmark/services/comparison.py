@@ -5,9 +5,22 @@ import math
 from collections import defaultdict
 from pathlib import PurePosixPath
 
-from ..core.runs import evaluation_binding, load_plan, validate_predictions
+from ..core.olmocr import DATASET as OLMOCR_DATASET
+from ..core.runs import (
+    ISOLATED_CORE_CACHE,
+    bound_manifest,
+    dataset_signature,
+    evaluation_binding,
+    inference_evidence,
+    inference_system,
+    load_plan,
+    require_isolated_core_cache,
+    single_page,
+    validate_predictions,
+)
 from ..core.scoring import dr_formula_scored_as_text
 from ..io import digest, local_path, read, verify_seal, write
+from ..reporting import account_cache_attempts
 
 
 def _dr_reclassified_formulas(artifacts, artifact_hashes):
@@ -37,12 +50,13 @@ def _dr_reclassified_formulas(artifacts, artifact_hashes):
 
 
 def _load(workspace, name, profile):
-    destination, plan = load_plan(workspace, name)
+    destination, plan = load_plan(workspace, name, check_lock=profile != "runtime")
     artifacts = destination / ("runtime-report" if profile == "runtime" else profile)
     verify_seal(artifacts / "summary.json")
     summary = read(artifacts / "summary.json")
     if summary.get("profile") != profile:
         raise ValueError("Perfil do relatório divergente.")
+    timings = None
     if profile == "runtime":
         verify_seal(destination / "inference.json")
         evidence = read(destination / "inference.json")
@@ -50,14 +64,15 @@ def _load(workspace, name, profile):
             raise ValueError("Relatório runtime desatualizado.")
         if summary["plan_sha256"] != digest(destination / "plan.json"):
             raise ValueError("Relatório pertence a outro plano.")
-        if evidence.get("system_sha256") != digest(destination / "system.json"):
-            raise ValueError("Sistema alterado após inferência.")
+        if summary.get("system") != inference_system(destination, evidence.get("system_sha256")):
+            raise ValueError("Sistema do relatório divergente da inferência.")
         timings = [
             json.loads(line) for line in (destination / "timings.jsonl").read_text().splitlines()
         ]
         if timings != evidence["cases"]:
             raise ValueError("Tempos divergentes da inferência.")
     else:
+        require_isolated_core_cache(destination)
         prediction_hashes = validate_predictions(destination, plan)
         verify_seal(artifacts / "execution.json")
         execution = read(artifacts / "execution.json")
@@ -78,6 +93,13 @@ def _load(workspace, name, profile):
                 "Avaliação não está vinculada ao plano, referências e manifesto desta rodada; "
                 "prepare uma nova rodada e reavalie as previsões."
             )
+        if binding["prediction_origin"]["kind"] == "acessilia":
+            manifest = bound_manifest(destination, binding)
+            hashes = manifest["evidence"]
+            if (summary.get("system") or {}).get("engine") == "structure":
+                timings = inference_evidence(destination, manifest)["cases"]
+            if summary.get("system") != inference_system(destination, hashes["system.json"]):
+                raise ValueError("Sistema do relatório divergente da inferência.")
         summary["evaluator_runtime"] = execution.get("runtime_versions")
         if execution["predictions_sha256"] != prediction_hashes:
             raise ValueError("Avaliação pertence a outras previsões.")
@@ -85,43 +107,16 @@ def _load(workspace, name, profile):
             summary["reclassified_formulas"] = _dr_reclassified_formulas(
                 artifacts, execution["artifacts_sha256"]
             )
+    if timings is not None and (summary.get("system") or {}).get("engine") == "structure":
+        account_cache_attempts(summary, timings)
     return plan, summary
 
 
-def _signature(plan):
-    # Paths and run timestamps differ; content and exact case grouping must agree.
-    reference_hashes = plan["reference_sha256"]
-
-    def case_references(case, index):
-        return (
-            case.get("reference_index", index if plan["dataset"] == "omnidocbench" else None),
-            tuple(
-                reference_hashes.get(str(path), f"missing:{path}")
-                for path in case.get("references", [])
-            ),
-        )
-
+def _signature(plan, profile="full"):
     return {
-        "dataset": plan["dataset"],
-        "revision": plan["dataset_revision"],
-        "fixture": plan["fixture"],
-        "unit": "page" if plan["dataset"] == "omnidocbench" else "window",
-        "window_size": plan["window_size"],
-        "selection": plan.get("selection"),
+        **dataset_signature(plan),
         "evaluator": plan["evaluator"],
-        "lock": plan["environment_lock_sha256"],
-        "cases": sorted(
-            (
-                case["id"],
-                case["prediction"],
-                tuple(plan["input_sha256"][p] for p in case["images"]),
-                case.get("document_id"),
-                (case.get("selection_group") or {}).get("category"),
-                case_references(case, index),
-            )
-            for index, case in enumerate(plan["cases"])
-        ),
-        "references": sorted(reference_hashes.values()),
+        "lock": None if profile == "runtime" else plan["environment_lock_sha256"],
     }
 
 
@@ -183,7 +178,7 @@ def _metrics(summary):
         values["overall"] = (summary["overall"], 1)
     for component, metrics in summary["metrics"].items():
         for metric, value in metrics.items():
-            if metric in {"Edit_dist", "TEDS", "CDM"}:
+            if metric in {"Edit_dist", "TEDS", "CDM", "pass_rate"}:
                 walk(value, (component, metric), -1 if metric == "Edit_dist" else 1)
     for group, details in summary.get("selection_groups", {}).items():
         for component, metrics in details["metrics"].items():
@@ -304,6 +299,28 @@ def _case_highlights(metrics, tolerance, limit=5):
     }
 
 
+def _remote_cache_warning(cache, other):
+    reasons = []
+    policy = cache.get("requested_use_remote_cache")
+    if cache.get("mixed_policy"):
+        reasons.append("políticas diferentes na mesma rodada")
+    elif not isinstance(policy, bool):
+        reasons.append("política desconhecida")
+    elif other is not None and other is not policy:
+        reasons.append("políticas diferentes entre rodadas")
+    if cache.get("hits"):
+        reasons.append(f"respostas reutilizadas = {cache['hits']}")
+    if cache.get("unknown"):
+        reasons.append("tentativas sem informação de reutilização")
+    if reasons:
+        return (
+            "Cache remoto de structure: "
+            + ", ".join(reasons)
+            + ". Revise os tempos antes de comparar."
+        )
+    return None
+
+
 def compare(
     workspace, base, candidate, profile="full", tolerance=0.0, output=None, html_output=None
 ):
@@ -311,7 +328,7 @@ def compare(
         raise ValueError("Tolerância deve ser finita e >= 0.")
     left_plan, left = _load(workspace, base, profile)
     right_plan, right = _load(workspace, candidate, profile)
-    if _signature(left_plan) != _signature(right_plan):
+    if _signature(left_plan, profile) != _signature(right_plan, profile):
         raise ValueError(
             "Rodadas incompatíveis: dataset, amostra, referências ou avaliador diferem."
         )
@@ -321,7 +338,7 @@ def compare(
         "dataset": left_plan["dataset"],
         "dataset_revision": left_plan["dataset_revision"],
         "profile": profile,
-        "unit": "page" if left_plan["dataset"] == "omnidocbench" else "window",
+        "unit": "page" if single_page(left_plan["dataset"]) else "window",
         "window_size": left_plan["window_size"],
         "evaluator": left_plan["evaluator"],
         "protocol": left.get("overall_details", {}).get("protocol"),
@@ -366,6 +383,7 @@ def compare(
         "failures",
         "timeouts",
         "inference_calls",
+        "uncertain_calls",
         "failed_calls",
         "success_rate",
         "successful_pages_per_minute",
@@ -383,6 +401,14 @@ def compare(
             for kind in sorted(base_failures.keys() | candidate_failures.keys())
         }
     if profile != "runtime":
+        if left_plan["dataset"] == OLMOCR_DATASET:
+            expected = {case["id"] for case in left_plan["cases"]}
+            for summary in (left, right):
+                if set(summary.get("case_metrics", {})) != expected:
+                    raise ValueError(
+                        "Métricas por PDF incompletas. Reavalie em novas rodadas olmOCR "
+                        "sem sobrescrever as originais. Consulte evaluation/README.md."
+                    )
         unexpected = {
             label: _unexpected_scored_cases(summary)
             for label, summary in (("base", left), ("candidate", right))
@@ -422,6 +448,10 @@ def compare(
             raise ValueError("Denominadores/cobertura por documento diferem; comparação recusada.")
         if _selection_group_coverage(left) != _selection_group_coverage(right):
             raise ValueError("Cobertura de métricas por grupo de seleção difere.")
+        if {key: row["tests"] for key, row in left.get("by_group", {}).items()} != {
+            key: row["tests"] for key, row in right.get("by_group", {}).items()
+        }:
+            raise ValueError("A contagem de testes por grupo difere entre as rodadas.")
         if left["overall_details"]["protocol"] != right["overall_details"]["protocol"]:
             raise ValueError("Protocolos Overall diferentes.")
         if left.get("evaluator_runtime") != right.get("evaluator_runtime"):
@@ -475,6 +505,28 @@ def compare(
         }
         result["verdict"] = "runtime_only"
         result["scope"] = "Inclui tentativas, falhas e retomadas; não avalia qualidade."
+    result["cache_warnings"] = {}
+    for side, system in result["systems"].items():
+        if profile != "runtime" and (not system or not result["runtime"][side]):
+            continue
+        if system.get("engine") == "structure":
+            other = "candidate" if side == "base" else "base"
+            cache = result["runtime"][side].get("remote_cache", {})
+            peer = (result["runtime"][other] or {}).get("remote_cache", {})
+            warning = _remote_cache_warning(cache, peer.get("requested_use_remote_cache"))
+            if warning:
+                result["processing_review"] = True
+                result["cache_warnings"][side] = warning
+            continue
+        if profile == "runtime" and (
+            system.get("engine") != "pipeline" or system.get("cache") != ISOLATED_CORE_CACHE
+        ):
+            result["processing_review"] = True
+            result["cache_warnings"][side] = (
+                "Cache do Core legado ou sem isolamento comprovado. "
+                "Os tempos podem incluir respostas reutilizadas. "
+                "Repita a inferência antes de comparar desempenho."
+            )
     runs_root = (workspace.root / "runs").resolve()
     if output:
         output = output.expanduser().absolute()

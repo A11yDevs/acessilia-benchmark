@@ -33,12 +33,19 @@ def environment(workspace: Workspace, base=None):
     return env
 
 
-def install(workspace: Workspace) -> None:
+def required_artifacts(lock, dataset):
+    for item in lock["artifacts"]:
+        if item["kind"] == "node" and dataset == "omnidocbench":
+            continue
+        yield item
+
+
+def install(workspace: Workspace, dataset=None) -> None:
     if platform.machine() != "x86_64" or not shutil.which("dpkg-deb"):
         raise ValueError("Instalador local requer Linux x86_64 com dpkg-deb.")
     root = workspace.root / "data/tools"
     lock = read(workspace.root / "evaluation/render-tools.lock.json")
-    for item in lock["artifacts"]:
+    for item in required_artifacts(lock, dataset):
         target = root / item["path"]
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.is_file() or digest(target) != item["sha256"]:

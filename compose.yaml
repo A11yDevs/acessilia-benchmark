@@ -14,6 +14,7 @@ services:
       - ${BENCHMARK_RUNS_DIR:-./runs}:/benchmark/runs
       - evaluator-repos:/benchmark/vendor
       - evaluator-runtime:/benchmark/evaluation
+      - ./evaluation/olmocr-requirements.txt:/benchmark/evaluation/olmocr-requirements.txt:ro
 volumes:
   evaluator-repos:
   evaluator-runtime:

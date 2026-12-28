@@ -1,6 +1,7 @@
 """Obtain and verify immutable dataset snapshots."""
 
 import fnmatch
+import hashlib
 import json
 import os
 from datetime import UTC, datetime
@@ -16,6 +17,15 @@ def load_registry(workspace: Workspace):
     if catalog.get("schema_version") != 1 or not isinstance(catalog.get("datasets"), dict):
         raise ValueError("Catálogo de datasets inválido.")
     return catalog["datasets"]
+
+
+def check_inventory(dataset_id, spec, files):
+    if dataset_id != "olmocr-bench":
+        return
+    rows = sorted([f["path"], f["bytes"], f["sha256"]] for f in files)
+    encoded = json.dumps(rows, separators=(",", ":")).encode()
+    if hashlib.sha256(encoded).hexdigest() != spec.get("inventory_sha256"):
+        raise ValueError("Inventário olmOCR divergente da revisão canônica. Refaça o download.")
 
 
 def download(dataset_id, spec, data_dir):
@@ -65,6 +75,7 @@ def download(dataset_id, spec, data_dir):
         if file.lfs and checksum != file.lfs.sha256:
             raise ValueError(f"SHA-256 remoto divergente: {file.rfilename}")
         records.append({"path": file.rfilename, "bytes": file.size, "sha256": checksum})
+    check_inventory(dataset_id, spec, records)
     manifest = {
         "schema_version": 1,
         "dataset_id": dataset_id,
@@ -100,6 +111,7 @@ def verify(dataset_id, spec, data_dir):
         raise ValueError("Inventário incompleto ou com caminhos duplicados.")
     if sum(f["bytes"] for f in files) != spec["expected_bytes"]:
         raise ValueError("Tamanho total do manifesto difere do catálogo.")
+    check_inventory(dataset_id, spec, files)
     for file in files:
         path = local_path(destination, file["path"])
         if not path.is_file():

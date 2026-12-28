@@ -1,5 +1,6 @@
 """Normalize metric results and build quantitative and qualitative reports."""
 
+import hashlib
 import json
 import math
 import os
@@ -8,8 +9,8 @@ from pathlib import Path
 from statistics import mean
 from urllib.parse import quote
 
-from .core import dr_selection
-from .core.runs import run_reference_hashes
+from .core import dr_selection, olmocr
+from .core.runs import bound_manifest, inference_evidence, inference_system, run_reference_hashes
 from .core.scoring import dr_formula_scored_as_text, overall_details, unit_score
 from .io import digest, local_path, read, write
 from .services.visualization import render_evaluation_html
@@ -35,9 +36,10 @@ def processing_assessment(
                 raise ValueError(f"Metadados de inferência ausentes: {case['id']}")
             cases.append({"id": case["id"], "status": "unknown"})
             continue
-        if row is not None and digest(path) != row.get("metadata_sha256"):
+        content = path.read_bytes()
+        if row is not None and hashlib.sha256(content).hexdigest() != row.get("metadata_sha256"):
             raise ValueError(f"Metadados de inferência alterados: {case['id']}")
-        metadata = read(path)
+        metadata = json.loads(content.decode("utf-8"))
         warnings = metadata.get("technical_warnings")
         valid_warnings = isinstance(warnings, list) and all(
             isinstance(item, str) for item in warnings
@@ -106,6 +108,15 @@ def processing_assessment(
                 "diagnostics": diagnostics if isinstance(diagnostics, dict) else None,
             }
         )
+        execution = metadata.get("structure_execution")
+        if row is not None and isinstance(execution, dict):
+            policy = execution.get("requested_use_remote_cache")
+            provenance = execution.get("provenance")
+            hit = provenance.get("cache_hit") if isinstance(provenance, dict) else None
+            cases[-1]["remote_cache"] = {
+                "requested_use_remote_cache": policy if isinstance(policy, bool) else None,
+                "cache_hit": hit if isinstance(hit, bool) else None,
+            }
     status = (
         "unknown"
         if len(cases) != len(plan["cases"]) or any(c["status"] == "unknown" for c in cases)
@@ -428,9 +439,59 @@ def _case_quality_summary(destination, plan, artifacts, profile):
     return coverage, case_metrics, case_details, document_metrics
 
 
+def account_cache_attempts(summary, timings):
+    """Only successful final attempts have metadata, even in older sealed reports."""
+    cache = (summary.get("runtime") or {}).get("remote_cache")
+    if cache:
+        attempts = sum(row.get("attempts", 1) for row in timings)
+        cache["unknown"] = attempts - cache["hits"] - cache["misses"]
+
+
+def add_remote_cache(summary, timings):
+    if (summary["system"] or {}).get("engine") == "structure":
+        observations = [case.get("remote_cache", {}) for case in summary["processing"]["cases"]]
+        policies = [item.get("requested_use_remote_cache") for item in observations]
+        hits = [item.get("cache_hit") for item in observations]
+        summary["runtime"]["remote_cache"] = {
+            "requested_use_remote_cache": policies[0] if len(set(policies)) == 1 else None,
+            "mixed_policy": True in policies and False in policies,
+            "hits": hits.count(True),
+            "misses": hits.count(False),
+        }
+        account_cache_attempts(summary, timings)
+
+
+def _uncertain_calls(timings):
+    """Count launches that may have occurred before a crash."""
+    return sum(row.get("uncertain_attempts", 0) for row in timings)
+
+
+def quality_runtime(timings):
+    seconds = sorted(row["seconds"] for row in timings)
+    if not seconds:
+        raise ValueError("Tempos de inferência vazios.")
+    total = sum(seconds)
+    return {
+        "cases": len(timings),
+        "uncertain_calls": _uncertain_calls(timings),
+        "failures": sum(t["status"] != "ok" for t in timings),
+        "total_seconds": total,
+        "p50_seconds_per_window": seconds[math.ceil(len(seconds) * 0.5) - 1],
+        "p95_seconds_per_window": seconds[math.ceil(len(seconds) * 0.95) - 1],
+        "processed_pages_per_minute": sum(t["pages"] for t in timings) * 60 / total
+        if total > 0
+        else None,
+        "failures_by_kind": _failure_counts(timings),
+    }
+
+
 def summarize(destination, plan, artifacts, metrics, profile, evaluation_binding=None):
     manifest_path = destination / "prediction-manifest.json"
-    origin = read(manifest_path)["origin"] if manifest_path.is_file() else {"kind": "unknown"}
+    if evaluation_binding is not None:
+        manifest = bound_manifest(destination, evaluation_binding)
+    else:
+        manifest = read(manifest_path) if manifest_path.is_file() else {}
+    origin = manifest.get("origin", {"kind": "unknown"})
     aggregation = overall_details(metrics, plan["dataset"], profile, artifacts, plan["cases"])
     overall = aggregation["value"]
     summary = {
@@ -487,35 +548,24 @@ def summarize(destination, plan, artifacts, metrics, profile, evaluation_binding
             "sample_by_layout": plan["selection"]["sample_by_layout"],
             "representativeness": plan["selection"]["representativeness"],
         }
+    summary["evaluator_diagnostics"] = {
+        name: value for name, value in metrics.items() if name not in summary["metrics"]
+    }
+    timings = None
+    if origin["kind"] == "acessilia":
+        evidence = inference_evidence(destination, manifest)
+        summary["system"] = inference_system(destination, evidence.get("system_sha256"))
+        timings = evidence["cases"]
     summary["processing"] = processing_assessment(
         destination,
         plan,
         origin["kind"],
+        rows=timings if (summary.get("system") or {}).get("engine") == "structure" else None,
         formula_page_stems=_formula_page_stems(artifacts),
     )
-    summary["evaluator_diagnostics"] = {
-        name: value for name, value in metrics.items() if name not in summary["metrics"]
-    }
-    if (destination / "system.json").is_file():
-        summary["system"] = read(destination / "system.json")
-    timing_path = destination / "timings.jsonl"
-    if timing_path.exists() and origin["kind"] == "acessilia":
-        timings = [json.loads(line) for line in timing_path.read_text().splitlines()]
-        seconds = sorted(row["seconds"] for row in timings)
-        if not seconds:
-            raise ValueError("Tempos de inferência vazios.")
-        total = sum(seconds)
-        summary["runtime"] = {
-            "cases": len(timings),
-            "failures": sum(t["status"] != "ok" for t in timings),
-            "total_seconds": total,
-            "p50_seconds_per_window": seconds[math.ceil(len(seconds) * 0.5) - 1],
-            "p95_seconds_per_window": seconds[math.ceil(len(seconds) * 0.95) - 1],
-            "processed_pages_per_minute": sum(t["pages"] for t in timings) * 60 / total
-            if total > 0
-            else None,
-            "failures_by_kind": _failure_counts(timings),
-        }
+    if timings is not None:
+        summary["runtime"] = quality_runtime(timings)
+        add_remote_cache(summary, timings)
     worst = []
     observed = set()
     block_counts = {}
@@ -920,9 +970,7 @@ def summarize_runtime(destination, plan):
         "quality_metrics": None,
         "quality_reason": "Perfil de execução sem avaliação de referências.",
         "status": evidence["status"],
-        "system": read(destination / "system.json")
-        if (destination / "system.json").is_file()
-        else None,
+        "system": inference_system(destination, evidence.get("system_sha256")),
         "plan_sha256": digest(destination / "plan.json"),
         "inference_sha256": digest(evidence_path),
         "processing": processing_assessment(
@@ -930,7 +978,7 @@ def summarize_runtime(destination, plan):
             plan,
             "acessilia",
             rows,
-            formula_diagnostic_cases=_runtime_formula_cases(destination, plan),
+            formula_diagnostic_cases=runtime_formula_cases(destination, plan),
         ),
         "coverage": {
             "planned_cases": len(expected),
@@ -940,6 +988,7 @@ def summarize_runtime(destination, plan):
         },
         "runtime": {
             "inference_calls": sum(row.get("attempts", 1) for row in rows),
+            "uncertain_calls": _uncertain_calls(rows),
             "failed_calls": sum(
                 row.get("failed_attempts", int(row["status"] != "ok")) for row in rows
             ),
@@ -957,6 +1006,7 @@ def summarize_runtime(destination, plan):
             "failures_by_kind": _failure_counts(rows),
         },
     }
+    add_remote_cache(summary, rows)
     artifacts = destination / "runtime-report"
     write(artifacts / "summary.json", summary)
     (artifacts / "report.md").write_text(
@@ -970,6 +1020,8 @@ def summarize_runtime(destination, plan):
         "Tempos incluem startup do processo, preparação da entrada, cache e serviços; "
         "não medem apenas o modelo nem GPU-hora. Tempos e percentis acumulam todas "
         "as tentativas por caso, incluindo falhas, timeouts e retomadas. "
+        "uncertain_calls indica tentativas que podem ter iniciado antes de uma interrupção. "
+        "Elas entram em inference_calls e failed_calls como estimativas conservadoras. "
         "`failures_by_kind` classifica falhas por assinaturas conhecidas nos logs, sem expor o texto bruto; "
         "assinaturas não reconhecidas ficam como `process_failed`. "
         "Páginas na vazão contam ocorrências nas janelas; janelas vizinhas podem "
@@ -982,9 +1034,21 @@ def summarize_runtime(destination, plan):
     seal(artifacts / "summary.json")
 
 
-def _runtime_formula_cases(destination, plan):
+def runtime_formula_cases(destination, plan):
     """Require diagnostics for formula or unlabelled cases, before evaluation exists."""
     references = plan.get("reference_sha256", {})
+    if plan["dataset"] == olmocr.DATASET:
+        formulas = set()
+        for filename, expected in references.items():
+            path = Path(filename)
+            formulas.update(
+                Path(row["pdf"]).with_suffix("").as_posix()
+                for row in olmocr.read_tests(path, expected_sha256=expected)
+                if row["type"] == "math"
+            )
+        return {
+            case["id"] for case in plan["cases"] if case["id"] in formulas or not case["references"]
+        }
 
     def pages(path):
         expected = references.get(str(path))

@@ -1,16 +1,17 @@
 """Deterministic stratified page and window selection."""
 
-import hashlib
-from collections import defaultdict, deque
+from collections import defaultdict
 from pathlib import Path
 
 from ..io import read
+from . import olmocr
 from .catalog import load_registry
+from .stratification import stratified_cases
 from .workspace import Workspace
 
 
 def ordered_cases(workspace: Workspace, dataset, data_dir, seed, window_size=2):
-    """Stable stratification by source type (Omni) or subject (Dr), no GT scores."""
+    """Stable stratification by source, subject or Ai2's PDF category."""
     if window_size not in (1, 2):
         raise ValueError("Janela deve ter uma ou duas páginas.")
     spec = load_registry(workspace)[dataset]
@@ -27,6 +28,9 @@ def ordered_cases(workspace: Workspace, dataset, data_dir, seed, window_size=2):
                 "reference_pages": [page],
             }
             group = str(info.get("page_attribute", {}).get("data_source", "unknown"))
+            groups[group].append(case)
+    elif dataset == olmocr.DATASET:
+        for group, case in olmocr.pdf_cases(snapshot, spec):
             groups[group].append(case)
     else:
         for folder in sorted((snapshot / spec["split"]).glob("*/*")):
@@ -66,16 +70,4 @@ def ordered_cases(workspace: Workspace, dataset, data_dir, seed, window_size=2):
                         ],
                     }
                 )
-    queues = []
-    for group in sorted(
-        groups, key=lambda name: hashlib.sha256(f"{seed}:{name}".encode()).hexdigest()
-    ):
-        entries = sorted(
-            groups[group],
-            key=lambda case: hashlib.sha256(f"{seed}:{case['id']}".encode()).hexdigest(),
-        )
-        queues.append(deque(entries))
-    while any(queues):
-        for queue in queues:
-            if queue:
-                yield queue.popleft()
+    yield from stratified_cases(groups, seed)
