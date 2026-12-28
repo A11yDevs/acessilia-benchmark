@@ -9,6 +9,10 @@ Dr.DocBench, execução Slurm e autoverificação dos avaliadores.
 
 Requisitos: Linux, Git, [uv](https://docs.astral.sh/uv/getting-started/installation/)
 e Python 3.11–3.13. Deixe o Core e os serviços Toolbox/provedores configurados.
+A execução supervisionada exige `/proc` no mesmo namespace de PID, sem `hidepid` restritivo,
+e suporte do kernel a `pidfd_open` e `pidfd_send_signal`. O comando falha antes de iniciar
+a inferência quando esses recursos estão indisponíveis.
+
 Com os repositórios em pastas irmãs, execute da raiz deste repositório:
 
 ```bash

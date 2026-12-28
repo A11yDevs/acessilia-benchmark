@@ -3,13 +3,16 @@
 import ctypes
 import fcntl
 import os
+import shutil
 import signal
 import struct
 import subprocess
 import sys
 import textwrap
 import time
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -596,6 +599,272 @@ def test_supervisor_crash_after_completion_is_not_success(tmp_path, monkeypatch)
             timeout=3,
             on_started=lambda: None,
         )
+
+
+def test_supervisor_crash_cleans_live_descendant(tmp_path):
+    ready, marker = tmp_path / "ready", tmp_path / "late"
+    child = (
+        "import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch(); "
+        "time.sleep(.6); pathlib.Path(sys.argv[2]).touch()"
+    )
+    target = textwrap.dedent("""\
+        import os, pathlib, signal, subprocess, sys, time
+        subprocess.Popen([sys.executable, "-c", sys.argv[1], sys.argv[2], sys.argv[3]])
+        while not pathlib.Path(sys.argv[2]).exists():
+            time.sleep(.005)
+        os.kill(os.getppid(), signal.SIGKILL)
+        time.sleep(5)
+    """)
+    result = run_logged(
+        [sys.executable, "-c", target, child, str(ready), str(marker)],
+        tmp_path / "log",
+        timeout=3,
+        on_started=lambda: None,
+    )
+    assert ready.exists() and result.returncode == -signal.SIGKILL
+    time.sleep(0.7)
+    assert not marker.exists()
+
+
+def test_session_cleanup_does_not_signal_a_reused_pid(monkeypatch):
+    sessions = iter((123, 456, 456))
+    opened, closed, signalled = [], [], []
+    monkeypatch.setattr(os, "scandir", lambda _: nullcontext([SimpleNamespace(name="999")]))
+    monkeypatch.setattr(processes, "_process_session", lambda _: next(sessions))
+    monkeypatch.setattr(os, "pidfd_open", lambda pid: opened.append(pid) or 42)
+    monkeypatch.setattr(os, "close", lambda fd: closed.append(fd))
+    monkeypatch.setattr(signal, "pidfd_send_signal", lambda *args: signalled.append(args))
+    monkeypatch.setattr(processes, "_check_pidfd_support", lambda: None)
+    processes._kill_session_members(123)
+    assert opened == [999] and closed == [42] and not signalled
+
+
+@pytest.mark.parametrize("case", ["missing", "wrong", "ancestor", "same_number_ancestor"])
+def test_proc_namespace_must_match_before_session_cleanup(monkeypatch, case):
+    pid = str(os.getpid()).encode("ascii")
+    ids = {
+        "missing": b"",
+        "wrong": b"NSpid:\t99999999\n",
+        "ancestor": b"NSpid:\t99999999 " + pid + b"\n",
+        "same_number_ancestor": b"NSpid:\t" + pid + b" " + pid + b"\n",
+    }
+    monkeypatch.setattr(Path, "read_bytes", lambda _: ids[case])
+    monkeypatch.setattr(os, "scandir", lambda _: pytest.fail("Não deve enumerar PIDs."))
+    with pytest.raises(RuntimeError, match="namespace de /proc"):
+        processes._kill_session_members(os.getpid())
+
+
+def test_proc_namespace_is_checked_before_launch(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "read_bytes", lambda _: b"NSpid:\t1 1\n")
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("Não deve lançar."))
+    with pytest.raises(RuntimeError, match="namespace de /proc"):
+        run_logged(
+            [sys.executable, "-c", "pass"],
+            tmp_path / "log",
+            timeout=2,
+            on_started=lambda: None,
+        )
+
+
+def test_proc_namespace_accepts_single_matching_pid(monkeypatch):
+    status = b"NSpid:\t" + str(os.getpid()).encode("ascii") + b"\n"
+    monkeypatch.setattr(Path, "read_bytes", lambda _: status)
+    processes._check_proc_pid_namespace()
+
+
+def test_process_session_permission_error_is_not_treated_as_exit(monkeypatch):
+    def denied(_):
+        raise PermissionError("acesso negado")
+
+    monkeypatch.setattr(Path, "read_bytes", denied)
+    with pytest.raises(RuntimeError, match="verificar a sessão"):
+        processes._process_session(123)
+
+
+@pytest.mark.parametrize("failure", ["stat", "open", "signal"])
+def test_session_cleanup_continues_after_individual_errors(monkeypatch, failure):
+    killed = []
+
+    def session(pid):
+        if pid == 998 and failure == "stat":
+            raise RuntimeError("stat inacessível")
+        return None if pid == 999 and killed else 123
+
+    def open_pidfd(pid):
+        if pid == 998 and failure == "open":
+            raise PermissionError("pidfd inacessível")
+        return pid
+
+    def send(fd, sig):
+        if fd == 998 and failure == "signal":
+            raise PermissionError("sinal negado")
+        if fd == 999:
+            killed.append(fd)
+
+    monkeypatch.setattr(processes, "_check_proc_pid_namespace", lambda: None)
+    monkeypatch.setattr(processes, "_check_proc_visibility", lambda: None)
+    monkeypatch.setattr(processes, "_check_pidfd_support", lambda: None)
+    monkeypatch.setattr(processes, "_process_session", session)
+    monkeypatch.setattr(
+        os,
+        "scandir",
+        lambda _: nullcontext([SimpleNamespace(name="998"), SimpleNamespace(name="999")]),
+    )
+    monkeypatch.setattr(os, "pidfd_open", open_pidfd)
+    monkeypatch.setattr(os, "close", lambda _: None)
+    monkeypatch.setattr(signal, "pidfd_send_signal", send)
+    with pytest.raises(RuntimeError, match="limpeza da sessão ficou incompleta"):
+        processes._kill_session_members(123)
+    assert killed == [999]
+
+
+def test_session_cleanup_keeps_its_time_limit(monkeypatch):
+    ticks = iter(n * 0.2 for n in range(100))
+    monkeypatch.setattr(
+        processes, "time", SimpleNamespace(perf_counter=lambda: next(ticks), sleep=lambda _: None)
+    )
+    monkeypatch.setattr(processes, "_check_proc_pid_namespace", lambda: None)
+    monkeypatch.setattr(processes, "_check_proc_visibility", lambda: None)
+    monkeypatch.setattr(processes, "_check_pidfd_support", lambda: None)
+    monkeypatch.setattr(processes, "_process_session", lambda _: 123)
+    monkeypatch.setattr(os, "scandir", lambda _: nullcontext([SimpleNamespace(name="999")]))
+    monkeypatch.setattr(os, "pidfd_open", lambda _: 999)
+    monkeypatch.setattr(os, "close", lambda _: None)
+    monkeypatch.setattr(signal, "pidfd_send_signal", lambda *_: None)
+    with pytest.raises(RuntimeError, match="incompleta no prazo"):
+        processes._kill_session_members(123)
+
+
+@pytest.mark.parametrize("option", ["hidepid=1", "hidepid=2", "hidepid=4", "hidepid=invisible"])
+def test_restricted_proc_mount_is_rejected(monkeypatch, option):
+    mount = f"30 29 0:3 / /proc rw,nosuid - proc proc rw,{option}\n".encode()
+    monkeypatch.setattr(Path, "read_bytes", lambda _: mount)
+    with pytest.raises(RuntimeError, match="visibilidade de /proc"):
+        processes._check_proc_visibility()
+
+
+@pytest.mark.parametrize("option", ["", ",hidepid=0", ",hidepid=off"])
+def test_unrestricted_proc_mount_is_accepted(monkeypatch, option):
+    mount = f"30 29 0:3 / /proc rw,nosuid - proc proc rw{option}\n".encode()
+    monkeypatch.setattr(Path, "read_bytes", lambda _: mount)
+    processes._check_proc_visibility()
+
+
+@pytest.mark.parametrize("mount", [b"", b"30 29 0:3 / /proc rw - tmpfs tmpfs rw\n"])
+def test_missing_or_unexpected_proc_mount_is_rejected(monkeypatch, mount):
+    monkeypatch.setattr(Path, "read_bytes", lambda _: mount)
+    with pytest.raises(RuntimeError, match="visibilidade de /proc"):
+        processes._check_proc_visibility()
+
+
+def test_pidfd_preflight_closes_descriptor_on_signal_error(monkeypatch):
+    closed = []
+    monkeypatch.setattr(os, "pidfd_open", lambda _: 42)
+    monkeypatch.setattr(os, "close", lambda fd: closed.append(fd))
+
+    def denied(fd, sig):
+        assert (fd, sig) == (42, 0)
+        raise PermissionError("acesso negado")
+
+    monkeypatch.setattr(signal, "pidfd_send_signal", denied)
+    with pytest.raises(RuntimeError, match="pidfd indisponível"):
+        processes._check_pidfd_support()
+    assert closed == [42]
+
+
+def test_pidfd_preflight_prevents_launch_when_unavailable(tmp_path, monkeypatch):
+    def denied(_):
+        raise PermissionError("seccomp")
+
+    monkeypatch.setattr(os, "pidfd_open", denied)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("Não deve lançar."))
+    with pytest.raises(RuntimeError, match="pidfd indisponível"):
+        run_logged(
+            [sys.executable, "-c", "pass"],
+            tmp_path / "log",
+            timeout=2,
+            on_started=lambda: None,
+        )
+
+
+@pytest.mark.parametrize(
+    ("state", "threads", "expected"), [(b"Z", 1, None), (b"Z", 2, 123), (b"S", 1, 123)]
+)
+def test_process_session_distinguishes_zombie_leader_from_dead_process(
+    monkeypatch, state, threads, expected
+):
+    fields = [state, b"1", b"2", b"123"] + [b"0"] * 14
+    fields[17] = str(threads).encode()
+    stat = b"42 (name with ) in it) " + b" ".join(fields)
+    monkeypatch.setattr(Path, "read_bytes", lambda _: stat)
+    assert processes._process_session(42) == expected
+
+
+def test_supervisor_crash_cleans_zombie_leader_with_live_thread(tmp_path):
+    compiler = shutil.which("cc")
+    if compiler is None:
+        pytest.skip("Compilador C indisponível.")
+    source = tmp_path / "thread-leader.c"
+    source.write_text(
+        textwrap.dedent(
+            r"""
+            #include <pthread.h>
+            #include <stdio.h>
+            #include <string.h>
+            #include <unistd.h>
+
+            static void *worker(void *argument) {
+                char **args = argument;
+                char stat[4096];
+                for (int i = 0; i < 1000; i++) {
+                    FILE *proc = fopen("/proc/self/stat", "r");
+                    if (!proc) return NULL;
+                    char *line = fgets(stat, sizeof stat, proc);
+                    fclose(proc);
+                    char *end = line ? strrchr(stat, ')') : NULL;
+                    if (end && end[2] == 'Z') {
+                        FILE *ready = fopen(args[1], "w");
+                        if (!ready) return NULL;
+                        fclose(ready);
+                        usleep(600000);
+                        FILE *late = fopen(args[2], "w");
+                        if (late) fclose(late);
+                        return NULL;
+                    }
+                    usleep(1000);
+                }
+                return NULL;
+            }
+
+            int main(int argc, char **argv) {
+                pthread_t thread;
+                if (argc != 3 || pthread_create(&thread, NULL, worker, argv)) return 1;
+                pthread_exit(NULL);
+            }
+            """
+        ),
+        encoding="utf-8",
+    )
+    binary = tmp_path / "thread-leader"
+    subprocess.run([compiler, "-pthread", "-o", str(binary), str(source)], check=True)
+    ready, marker = tmp_path / "ready", tmp_path / "late"
+    target = textwrap.dedent("""\
+        import os, pathlib, signal, subprocess, sys, time
+        subprocess.Popen(sys.argv[1:4])
+        while not pathlib.Path(sys.argv[2]).exists():
+            time.sleep(.005)
+        os.kill(os.getppid(), signal.SIGKILL)
+        time.sleep(5)
+    """)
+    result = run_logged(
+        [sys.executable, "-c", target, str(binary), str(ready), str(marker)],
+        tmp_path / "log",
+        timeout=4,
+        on_started=lambda: None,
+    )
+    assert ready.exists() and result.returncode == -signal.SIGKILL
+    time.sleep(0.7)
+    assert not marker.exists()
 
 
 def test_direct_target_dies_when_caller_is_killed(tmp_path):

@@ -111,6 +111,10 @@ def run_logged(
     if receipt_path is not None:
         receipt_path.parent.mkdir(parents=True, exist_ok=True)
     wrapped_launch = tracked_launch or on_started is not None
+    if wrapped_launch:
+        _check_proc_pid_namespace()
+        _check_proc_visibility()
+        _check_pidfd_support()
     launch_state = _LaunchState() if wrapped_launch else None
     deadline = started + timeout if wrapped_launch else None
     try:
@@ -204,11 +208,11 @@ def run_logged(
         try:
             if process is None:
                 raise
-            _kill_and_wait(process, launch_state, ack_read)
+            _kill_and_wait(process, launch_state)
         except KeyboardInterrupt:
             # A timeout can be interrupted before either killpg or wait completes.
             if process is not None:
-                _kill_and_wait(process, launch_state, ack_read)
+                _kill_and_wait(process, launch_state)
             raise
         raise
     finally:
@@ -258,9 +262,11 @@ def _wait_for_result(
                 completion = _read_completion(completion_fd, started, deadline)
     if completion is not None:
         try:
-            process.wait(timeout=_SUPERVISOR_CLEANUP_TIMEOUT)
+            _wait_for_supervisor_exit(
+                process, time.perf_counter() + _SUPERVISOR_CLEANUP_TIMEOUT, completed=True
+            )
         except subprocess.TimeoutExpired:
-            _kill_and_wait(process, launch_state, completion_fd)
+            _kill_and_wait(process, launch_state)
             timing.seconds = completion[0]
             timing.timed_out = timing.timed_out or completion[2]
             raise RuntimeError("Supervisor excedeu o prazo de limpeza.") from None
@@ -270,10 +276,10 @@ def _wait_for_result(
             if launch_state is None or launch_state.direct:
                 code = _wait_for_group_exit(process, deadline)
             else:
-                code = process.wait(timeout=max(0.0, deadline - time.perf_counter()))
+                code = _wait_for_supervisor_exit(process, deadline, completed=False)
         except subprocess.TimeoutExpired:
             timing.timed_out = True
-            _kill_and_wait(process, launch_state, completion_fd)
+            _kill_and_wait(process, launch_state)
             code = -signal.SIGKILL
             timed_out = True
     if completion is None:
@@ -300,16 +306,16 @@ def _wait_for_result(
         code = child_returncode
         timing.timed_out = timing.timed_out or supervisor_timeout
         if code < 0:
-            _kill_and_wait(process, launch_state, completion_fd)
+            _kill_and_wait(process, launch_state)
         if seconds >= deadline - started:
             timing.timed_out = True
-            _kill_and_wait(process, launch_state, completion_fd)
+            _kill_and_wait(process, launch_state)
             code = -signal.SIGKILL
             timed_out = True
     else:
         seconds = time.perf_counter() - started
         if code < 0:
-            _kill_and_wait(process, launch_state, completion_fd)
+            _kill_and_wait(process, launch_state)
     if (
         completion is None
         and not timed_out
@@ -317,11 +323,11 @@ def _wait_for_result(
         and time.perf_counter() >= deadline
     ):
         timing.timed_out = True
-        _kill_and_wait(process, launch_state, completion_fd)
+        _kill_and_wait(process, launch_state)
         code = -signal.SIGKILL
         timed_out = True
     if timing.timed_out:
-        _kill_and_wait(process, launch_state, completion_fd)
+        _kill_and_wait(process, launch_state)
         code = -signal.SIGKILL
         timed_out = True
     if cap_seconds:
@@ -729,6 +735,153 @@ def _wait_for_exit_unreaped(process: subprocess.Popen, deadline: float):
         time.sleep(min(remaining, 0.005))
 
 
+def _process_session(pid: int) -> int | None:
+    """Read the session ID of a live process, tolerating procfs races."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_bytes()
+        fields = stat.rsplit(b") ", 1)[1].split()
+        # A thread-group leader can be a zombie while worker threads still
+        # run. Field 20 (num_threads) includes the leader.
+        if fields[0] in (b"Z", b"X") and int(fields[17]) <= 1:
+            return None
+        return int(fields[3])
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    except (OSError, IndexError, ValueError) as error:
+        raise RuntimeError("Não foi possível verificar a sessão de um processo.") from error
+
+
+def _check_proc_pid_namespace() -> None:
+    """Require procfs PIDs to be interpreted in our current PID namespace."""
+    try:
+        status = Path("/proc/self/status").read_bytes()
+    except OSError as error:
+        raise RuntimeError("Não foi possível verificar o namespace de /proc.") from error
+    namespace_ids = [line.split()[1:] for line in status.splitlines() if line.startswith(b"NSpid:")]
+    # NSpid lists IDs from the procfs mount's namespace through the
+    # process's own namespace. An ancestral mount has multiple entries,
+    # even if the numeric IDs happen to be identical.
+    if namespace_ids != [[str(os.getpid()).encode("ascii")]]:
+        raise RuntimeError("O namespace de /proc é incompatível com o processo atual.")
+
+
+def _check_proc_visibility() -> None:
+    """Reject procfs mounts that can hide processes from session cleanup."""
+    try:
+        mountinfo = Path("/proc/self/mountinfo").read_bytes()
+        proc_mounts = []
+        for line in mountinfo.splitlines():
+            mount, filesystem = line.split(b" - ", 1)
+            fields, fs_fields = mount.split(), filesystem.split()
+            if fields[4] != b"/proc":
+                continue
+            if fields[3] != b"/" or fs_fields[0] != b"proc":
+                raise ValueError("/proc não é a raiz de procfs")
+            proc_mounts.append(fields[5].split(b",") + fs_fields[2].split(b","))
+        if not proc_mounts:
+            raise ValueError("montagem de /proc ausente")
+        for options in proc_mounts:
+            if any(
+                option.split(b"=", 1)[0] == b"hidepid"
+                and option not in (b"hidepid=0", b"hidepid=off")
+                for option in options
+            ):
+                raise ValueError("hidepid restringe a visibilidade")
+    except (OSError, ValueError, IndexError) as error:
+        raise RuntimeError("Não foi possível comprovar a visibilidade de /proc.") from error
+
+
+def _check_pidfd_support() -> None:
+    """Check that pidfd signaling is available before starting a command."""
+    try:
+        pid_fd = os.pidfd_open(os.getpid())
+        try:
+            signal.pidfd_send_signal(pid_fd, 0)
+        finally:
+            os.close(pid_fd)
+    except (AttributeError, OSError) as error:
+        raise RuntimeError("pidfd indisponível para a limpeza da sessão.") from error
+
+
+def _kill_session_members(session_id: int) -> None:
+    """Clean an isolated session while its leader's PID is still reserved."""
+    _check_proc_pid_namespace()
+    _check_proc_visibility()
+    _check_pidfd_support()
+    deadline = time.perf_counter() + 1.0
+    empty_scans = 0
+    failures: dict[int, Exception] = {}
+    while True:
+        found = False
+        with os.scandir("/proc") as entries:
+            for entry in entries:
+                if time.perf_counter() >= deadline:
+                    raise RuntimeError("A limpeza da sessão ficou incompleta no prazo disponível.")
+                if not entry.name.isdigit():
+                    continue
+                pid = int(entry.name)
+                if pid == session_id:
+                    continue
+                try:
+                    if _process_session(pid) != session_id:
+                        continue
+                except (OSError, RuntimeError) as error:
+                    failures[pid] = error
+                    continue
+                try:
+                    pid_fd = os.pidfd_open(pid)
+                except ProcessLookupError:
+                    continue
+                except (AttributeError, OSError) as error:
+                    failures[pid] = error
+                    continue
+                try:
+                    # A PID may have been reused between the first stat and
+                    # pidfd_open. Verify membership again. If the PID was
+                    # reused after opening, the pidfd still refers to the old
+                    # process and cannot signal the replacement.
+                    try:
+                        if _process_session(pid) != session_id:
+                            continue
+                        signal.pidfd_send_signal(pid_fd, signal.SIGKILL)
+                        found = True
+                    except ProcessLookupError:
+                        pass
+                    except (AttributeError, OSError, RuntimeError) as error:
+                        failures[pid] = error
+                finally:
+                    os.close(pid_fd)
+        if found:
+            empty_scans = 0
+        else:
+            # A process can fork while procfs is being enumerated.
+            empty_scans += 1
+            if empty_scans == 2:
+                if failures:
+                    raise RuntimeError(
+                        f"A limpeza da sessão ficou incompleta para {len(failures)} processo(s)."
+                    ) from next(iter(failures.values()))
+                return
+        if time.perf_counter() >= deadline:
+            raise RuntimeError("A sessão do comando permaneceu ativa após o encerramento.")
+        time.sleep(0.01)
+
+
+def _wait_for_supervisor_exit(
+    process: subprocess.Popen, deadline: float, *, completed: bool
+) -> int:
+    status = _wait_for_exit_unreaped(process, deadline)
+    with _defer_launch_sigint():
+        try:
+            if not completed or status.si_code != os.CLD_EXITED or status.si_status != 0:
+                # The unreaped session leader pins the session ID until cleanup
+                # finishes. Never signal a numeric target PGID after a crash.
+                _kill_session_members(process.pid)
+        finally:
+            code = process.wait()
+    return code
+
+
 def _wait_for_group_exit(process: subprocess.Popen, deadline: float) -> int:
     # Direct launches own the session leader. Signal its group while the
     # unreaped leader still reserves the numeric PID, even on a normal exit.
@@ -744,7 +897,6 @@ def _wait_for_group_exit(process: subprocess.Popen, deadline: float) -> int:
 def _kill_and_wait(
     process: subprocess.Popen,
     launch_state: _LaunchState | None = None,
-    status_fd: int | None = None,
 ) -> None:
     with _defer_launch_sigint():
         if process.returncode is not None:
@@ -756,7 +908,7 @@ def _kill_and_wait(
             process.wait()
             return
 
-        if launch_state is None or launch_state.direct:
+        if launch_state is None:
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -764,10 +916,13 @@ def _kill_and_wait(
             process.wait()
             return
 
-        # Only the supervisor can safely signal the target group. Its leader
-        # remains unreaped until it has done so. Never use the reported
-        # numeric target PID here after a supervisor crash.
-        if status is None:
+        if launch_state.direct:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+        elif status is None:
             try:
                 os.kill(process.pid, signal.SIGTERM)
             except ProcessLookupError:
@@ -775,31 +930,16 @@ def _kill_and_wait(
             try:
                 _wait_for_exit_unreaped(process, time.perf_counter() + 0.5)
             except subprocess.TimeoutExpired:
-                # The supervisor's PID is still reserved. Killing its
-                # session group also covers a direct exec whose notice had
-                # not yet been read. A crashed supervisor cannot guarantee
-                # cleanup of descendants in the separate target group.
+                # The session leader remains unreaped, so this group ID
+                # cannot be reused. The session scan below covers other groups.
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-        if launch_state.target_pid is None and status_fd is not None:
-            # A direct exec notice may still be unread. The process has
-            # exited without being reaped, so its session PID is reserved.
-            os.set_blocking(status_fd, False)
-            try:
-                first = os.read(status_fd, 1)
-                if first == b"\x03":
-                    launch_state.direct = True
-                elif first == b"\x05":
-                    launch_state.target_pid = struct.unpack("!I", _read_exact(status_fd, 4))[0]
-            except BlockingIOError:
-                pass
-            finally:
-                os.set_blocking(status_fd, True)
-        if launch_state.direct:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        process.wait()
+                os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+        try:
+            # A supervisor killed externally cannot clean its target's
+            # descendants. The unreaped session leader pins the session ID.
+            _kill_session_members(process.pid)
+        finally:
+            process.wait()
