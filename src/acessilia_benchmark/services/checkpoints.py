@@ -64,7 +64,7 @@ def _atomic_bytes(path: Path, data: bytes) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def recover_checkpoint(destination: Path) -> None:
+def recover_checkpoint(destination: Path, *, confirmed_launch_token: str | None = None) -> None:
     """Replay only a verified journal. Unjournaled changes remain errors on resume."""
     journal = destination / _JOURNAL
     for name in (*_ARTIFACTS, _JOURNAL):
@@ -106,7 +106,11 @@ def recover_checkpoint(destination: Path) -> None:
         raise ValueError("Journal de inferência incompatível com o plano ou sistema.")
     after = _artifacts(snapshot)
     receipt = launch_receipt_path(destination, launch_token) if launch_token else None
-    launched = launch_token is None or (receipt is not None and receipt.is_file())
+    launched = (
+        launch_token is None
+        or launch_token == confirmed_launch_token
+        or (receipt is not None and receipt.is_file())
+    )
     if receipt is not None and receipt.exists() and receipt.read_text() != launch_token:
         raise ValueError("Recibo de lançamento incompatível com o journal.")
     for name, expected in after.items():
@@ -150,16 +154,12 @@ def recover_checkpoint(destination: Path) -> None:
         _sync_directory(receipt.parent)
 
 
-def resolve_launch_checkpoint(destination: Path, token: str, *, assume_launched: bool) -> bool:
-    """Commit or roll back a gated launch transaction, returning its launch state."""
+def resolve_launch_checkpoint(destination: Path, token: str, *, confirmed_launched: bool) -> bool:
+    """Resolve a launch using its durable receipt or a completed confirmation."""
     receipt = launch_receipt_path(destination, token)
     launched = receipt.is_file()
     if launched and receipt.read_text() != token:
         raise ValueError("Recibo de lançamento incompatível com o token.")
-    if not launched and assume_launched:
-        receipt.parent.mkdir(exist_ok=True)
-        _atomic_bytes(receipt, token.encode())
-        launched = True
     journal = destination / _JOURNAL
     if journal.exists():
         record = read(journal)
@@ -172,11 +172,16 @@ def resolve_launch_checkpoint(destination: Path, token: str, *, assume_launched:
         if pending_token is None:
             recover_checkpoint(destination)
             return True
-        recover_checkpoint(destination)
+        recover_checkpoint(
+            destination, confirmed_launch_token=token if confirmed_launched else None
+        )
+        launched = launched or confirmed_launched
     elif receipt.exists():
         receipt.unlink()
         _sync_directory(receipt.parent)
-    return launched
+    # The on_started callback can already have committed the journal and
+    # removed the receipt. Never manufacture a receipt from an in-memory flag.
+    return launched or confirmed_launched
 
 
 def checkpoint(

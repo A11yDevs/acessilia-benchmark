@@ -1333,9 +1333,9 @@ def test_interrupt_during_timeout_cleanup_keeps_attempt(workspace, partial, monk
         if stage == "killpg":
             kill_and_wait = processes._kill_and_wait
 
-            def record_cleanup(child):
+            def record_cleanup(child, *args, **kwargs):
                 launched.append(child)
-                return kill_and_wait(child)
+                return kill_and_wait(child, *args, **kwargs)
 
             patch.setattr(processes, "_kill_and_wait", record_cleanup)
         with pytest.raises(KeyboardInterrupt):

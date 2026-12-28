@@ -4,6 +4,7 @@ import ctypes
 import fcntl
 import os
 import signal
+import struct
 import subprocess
 import sys
 import textwrap
@@ -12,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from acessilia_benchmark import processes
 from acessilia_benchmark.processes import ProcessTiming, _wait_for_receipt, run_logged
 
 
@@ -208,17 +210,17 @@ def test_exec_failure_does_not_confirm_or_count_launch(tmp_path):
     timing = ProcessTiming()
     callbacks = []
 
-    result = run_logged(
-        [str(executable)],
-        tmp_path / "broken-shebang.log",
-        timeout=2,
-        timing=timing,
-        on_started=lambda: callbacks.append(True),
-        launch_receipt=receipt,
-        launch_token="0123456789abcdef0123456789abcdef",
-    )
-    assert not result.launched and not timing.launched
-    assert result.returncode != 0
+    with pytest.raises(FileNotFoundError):
+        run_logged(
+            [str(executable)],
+            tmp_path / "broken-shebang.log",
+            timeout=2,
+            timing=timing,
+            on_started=lambda: callbacks.append(True),
+            launch_receipt=receipt,
+            launch_token="0123456789abcdef0123456789abcdef",
+        )
+    assert not timing.launched and timing.seconds is None
     assert not callbacks
     assert not receipt.exists()
 
@@ -339,6 +341,165 @@ def test_receipt_ack_supports_descriptors_above_select_fd_setsize(tmp_path):
         os.close(write_fd)
         if "high_read_fd" in locals():
             os.close(high_read_fd)
+
+
+def test_receipt_is_durable_before_target_can_execute(tmp_path, monkeypatch):
+    source = processes._RECEIPT_LAUNCHER.replace(
+        "    try:\n        write_receipt()\n",
+        "    try:\n        time.sleep(.2)\n        write_receipt()\n",
+    )
+    assert source != processes._RECEIPT_LAUNCHER
+    monkeypatch.setattr(processes, "_RECEIPT_LAUNCHER", source)
+    receipt = tmp_path / "receipt"
+    token = "0123456789abcdef0123456789abcdef"
+    marker = tmp_path / "observed"
+    code = (
+        "import pathlib,sys; receipt,marker=map(pathlib.Path,sys.argv[1:3]); "
+        "assert receipt.read_text()==sys.argv[3]; marker.touch()"
+    )
+    result = run_logged(
+        [sys.executable, "-c", code, str(receipt), str(marker), token],
+        tmp_path / "log",
+        timeout=3,
+        on_started=lambda: None,
+        launch_receipt=receipt,
+        launch_token=token,
+    )
+    assert result.returncode == 0 and result.launched and marker.exists()
+
+
+def test_crash_after_receipt_before_exec_leaves_uncertain_attempt(tmp_path, monkeypatch):
+    source = processes._RECEIPT_LAUNCHER.replace(
+        "prepare_receipt()\ngate_read, gate_write = os.pipe()",
+        "prepare_receipt()\nos.kill(os.getpid(), signal.SIGKILL)\n"
+        "gate_read, gate_write = os.pipe()",
+    )
+    assert source != processes._RECEIPT_LAUNCHER
+    monkeypatch.setattr(processes, "_RECEIPT_LAUNCHER", source)
+    receipt = tmp_path / "receipt"
+    token = "0123456789abcdef0123456789abcdef"
+    marker = tmp_path / "executed"
+    callbacks = []
+    result = run_logged(
+        [
+            sys.executable,
+            "-c",
+            "import pathlib,sys; pathlib.Path(sys.argv[1]).touch()",
+            str(marker),
+        ],
+        tmp_path / "log",
+        timeout=3,
+        on_started=lambda: callbacks.append(True),
+        launch_receipt=receipt,
+        launch_token=token,
+    )
+    assert result.returncode != 0 and not result.launched
+    assert receipt.read_text() == token and not marker.exists() and not callbacks
+
+
+def test_deadline_during_receipt_does_not_execute_target(tmp_path, monkeypatch):
+    source = processes._RECEIPT_LAUNCHER.replace(
+        "    try:\n        write_receipt()\n",
+        "    try:\n        time.sleep(.3)\n        write_receipt()\n",
+    )
+    monkeypatch.setattr(processes, "_RECEIPT_LAUNCHER", source)
+    receipt = tmp_path / "receipt"
+    marker = tmp_path / "executed"
+    timing = ProcessTiming()
+    result = run_logged(
+        [
+            sys.executable,
+            "-c",
+            "import pathlib,sys; pathlib.Path(sys.argv[1]).touch()",
+            str(marker),
+        ],
+        tmp_path / "log",
+        timeout=0.1,
+        timing=timing,
+        on_started=lambda: pytest.fail("Execução não confirmada."),
+        launch_receipt=receipt,
+        launch_token="0123456789abcdef0123456789abcdef",
+    )
+    assert result.timed_out and timing.timed_out and not result.launched
+    assert not receipt.exists() and not marker.exists()
+
+
+def test_timeout_frame_before_exec_ack_is_consumed():
+    read_fd, write_fd = os.pipe()
+    timing = ProcessTiming()
+    try:
+        os.write(write_fd, b"\x06" + struct.pack("!di", time.perf_counter(), -signal.SIGKILL))
+        assert not _wait_for_receipt(None, None, time.perf_counter() + 1, read_fd, timing)
+        assert timing.timed_out and not timing.launched
+        os.set_blocking(read_fd, False)
+        with pytest.raises(BlockingIOError):
+            os.read(read_fd, 1)
+    finally:
+        os.close(read_fd)
+        os.close(write_fd)
+
+
+def test_timeout_reaps_target_and_descendants(tmp_path):
+    pid_file = tmp_path / "pids"
+    child = (
+        "import os,pathlib,sys,time; "
+        "pathlib.Path(sys.argv[1]).open('a').write(str(os.getpid())+'\\n'); time.sleep(5)"
+    )
+    parent = (
+        "import os,pathlib,subprocess,sys,time; "
+        "pathlib.Path(sys.argv[1]).open('a').write(str(os.getpid())+'\\n'); "
+        "subprocess.Popen([sys.executable,'-c',sys.argv[2],sys.argv[1]]); time.sleep(5)"
+    )
+    result = run_logged(
+        [sys.executable, "-c", parent, str(pid_file), child],
+        tmp_path / "log",
+        timeout=0.8,
+        on_started=lambda: None,
+    )
+    assert result.timed_out
+    pids = [int(pid) for pid in pid_file.read_text().splitlines()]
+    assert len(pids) == 2
+    assert all(not Path(f"/proc/{pid}").exists() for pid in pids)
+
+
+def test_cleanup_after_target_exit_does_not_count_as_timeout(tmp_path, monkeypatch):
+    source = processes._RECEIPT_LAUNCHER.replace(
+        "# Terminate remaining members of the owned group before leaving.",
+        "time.sleep(.4)\n# Terminate remaining members of the owned group before leaving.",
+    )
+    assert source != processes._RECEIPT_LAUNCHER
+    monkeypatch.setattr(processes, "_RECEIPT_LAUNCHER", source)
+    timing = ProcessTiming()
+    result = run_logged(
+        [sys.executable, "-c", "pass"],
+        tmp_path / "log",
+        timeout=0.25,
+        timing=timing,
+        on_started=lambda: None,
+    )
+    assert result.returncode == 0 and not result.timed_out
+    assert timing.seconds == result.seconds < 0.25
+
+
+def test_direct_fallback_enforces_deadline_before_blocking_callback(tmp_path, monkeypatch):
+    source = processes._RECEIPT_LAUNCHER.replace("if not can_supervise():", "if True:")
+    monkeypatch.setattr(processes, "_RECEIPT_LAUNCHER", source)
+    marker = tmp_path / "late"
+    child = "import pathlib,sys,time; time.sleep(.45); pathlib.Path(sys.argv[1]).touch()"
+    parent = (
+        "import signal,subprocess,sys,time; signal.signal(signal.SIGALRM,signal.SIG_IGN); "
+        "subprocess.Popen([sys.executable,'-c',sys.argv[1],sys.argv[2]]); time.sleep(5)"
+    )
+    libc = ctypes.PyDLL(None)
+    libc.usleep.argtypes = [ctypes.c_uint]
+    result = run_logged(
+        [sys.executable, "-c", parent, child, str(marker)],
+        tmp_path / "log",
+        timeout=0.2,
+        on_started=lambda: libc.usleep(600_000),
+    )
+    assert result.timed_out and result.returncode == -signal.SIGKILL
+    assert not marker.exists()
 
 
 def test_rlimit_nproc_leaves_child_its_thread_slot(tmp_path):

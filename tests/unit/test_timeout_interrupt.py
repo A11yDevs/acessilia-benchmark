@@ -1,7 +1,9 @@
 """Preserve benchmark timeout evidence when checkpointing is interrupted."""
 
 import os
+import signal
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -184,7 +186,7 @@ def test_receipt_ack_preserves_interrupted_attempt_without_timing(
     assert completed["seconds"] == row["seconds"] + 2
 
 
-def test_interrupt_during_receipt_persistence_keeps_started_attempt(
+def test_interrupt_after_receipt_preserves_uncertain_attempt(
     workspace, dataset_factory, monkeypatch
 ):
     dataset_factory()
@@ -195,15 +197,28 @@ def test_interrupt_during_receipt_persistence_keeps_started_attempt(
     monkeypatch.setattr(inference, "read_toolbox_settings", lambda *_: settings)
     monkeypatch.setattr(inference, "check_toolbox", lambda *_: {"ok": True, "identity": {}})
     launcher = processes._RECEIPT_LAUNCHER.replace(
-        "send_status(b'\\x03')\ntry:\n    write_receipt()",
-        "send_status(b'\\x03')\ntime.sleep(1)\ntry:\n    write_receipt()",
+        "        write_receipt()\n", "        write_receipt()\n        time.sleep(2)\n"
     )
     assert launcher != processes._RECEIPT_LAUNCHER
     monkeypatch.setattr(processes, "_RECEIPT_LAUNCHER", launcher)
 
     def launch(command, log, **kwargs):
-        script = "import os,sys,time; time.sleep(.15); os.kill(int(sys.argv[1]),2); time.sleep(5)"
-        return run_logged([sys.executable, "-c", script, str(os.getpid())], log, **kwargs)
+        receipt = kwargs["launch_receipt"]
+
+        def interrupt_after_receipt():
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if receipt.is_file():
+                    os.kill(os.getpid(), signal.SIGINT)
+                    return
+                time.sleep(0.005)
+
+        interrupter = threading.Thread(target=interrupt_after_receipt)
+        interrupter.start()
+        try:
+            return run_logged([sys.executable, "-c", "pass"], log, **kwargs)
+        finally:
+            interrupter.join(timeout=6)
 
     monkeypatch.setattr(inference, "run_logged", launch)
     with pytest.raises(KeyboardInterrupt):
@@ -219,4 +234,6 @@ def test_interrupt_during_receipt_persistence_keeps_started_attempt(
     row = read(destination / "inference.json")["cases"][0]
     assert row["status"] == "failed"
     assert row["attempts"] == row["failed_attempts"] == 1
+    assert row["launch_state"] == "possibly_launched"
+    assert row["uncertain_attempts"] == 1
     assert not (destination / "prediction-manifest.json").exists()

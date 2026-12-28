@@ -13,7 +13,12 @@ from pathlib import Path
 import pytest
 
 from acessilia_benchmark import processes
-from acessilia_benchmark.core.runs import import_predictions, prepare, validate_predictions
+from acessilia_benchmark.core.runs import (
+    import_predictions,
+    prediction_lock,
+    prepare,
+    validate_predictions,
+)
 from acessilia_benchmark.io import digest, read, verify_seal, write
 from acessilia_benchmark.processes import ProcessResult, run_logged
 from acessilia_benchmark.services import checkpoints, inference
@@ -226,6 +231,75 @@ def test_crash_after_receipt_waits_for_orphan_and_counts_attempt(
     assert row["attempts"] == 2
     assert row["failed_attempts"] == 1
     assert row["failure_kinds"] == {"process_failed": 1}
+
+
+def test_crashes_before_and_after_receipt_preserve_uncertainty_across_resumes(
+    workspace, dataset_factory, monkeypatch, tmp_path
+):
+    dataset_factory()
+    destination, plan = prepare(workspace, "omnidocbench", "uncertain", workspace.data, 1, 42)
+    _mock_environment(monkeypatch)
+
+    def crash_worker(write_receipt, resume):
+        def launch(command, log, **kwargs):
+            if write_receipt:
+                checkpoints._atomic_bytes(kwargs["launch_receipt"], kwargs["launch_token"].encode())
+            # Simulate interruption before an exec confirmation is persisted.
+            os.kill(os.getpid(), signal.SIGKILL)
+
+        inference.run_logged = launch
+        inference.predict(
+            workspace,
+            "uncertain",
+            tmp_path,
+            None,
+            resume=resume,
+            engine="structure",
+            provider="docling",
+        )
+
+    for index, write_receipt in enumerate((False, True, True)):
+        process = multiprocessing.get_context("fork").Process(
+            target=crash_worker, args=(write_receipt, index > 0)
+        )
+        process.start()
+        process.join(timeout=10)
+        if process.is_alive():
+            process.kill()
+            process.join()
+            pytest.fail("Worker não atingiu o lançamento.")
+        assert process.exitcode == -signal.SIGKILL
+        with prediction_lock(destination):
+            checkpoints.recover_checkpoint(destination)
+            recovered = read(destination / "inference.json")
+            checkpoints.recover_checkpoint(destination)
+            assert read(destination / "inference.json") == recovered
+        if not write_receipt:
+            assert recovered["cases"] == []
+        else:
+            row = recovered["cases"][0]
+            assert row["launch_state"] == "possibly_launched"
+            assert row["attempts"] == row["uncertain_attempts"] == index
+
+    def finish(command, log, **kwargs):
+        kwargs["on_started"]()
+        target = Path(command[command.index("--output") + 1])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("new prediction", encoding="utf-8")
+        return ProcessResult(0, 2)
+
+    monkeypatch.setattr(inference, "run_logged", finish)
+    inference.predict(
+        workspace, "uncertain", tmp_path, None, resume=True, engine="structure", provider="docling"
+    )
+    validate_predictions(destination, plan)
+    row = read(destination / "inference.json")["cases"][0]
+    assert row["status"] == "ok"
+    assert row["launch_state"] == "launched"
+    assert row["attempts"] == 3
+    assert row["uncertain_attempts"] == 2
+    assert row["failed_attempts"] == 2
+    assert row["failure_kinds"] == {"process_failed": 2}
 
 
 def test_import_refuses_pending_checkpoint(tmp_path, workspace, dataset_factory):

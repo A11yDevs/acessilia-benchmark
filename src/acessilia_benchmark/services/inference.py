@@ -225,9 +225,14 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume, l
     def save_checkpoint(snapshot, token=None):
         checkpoint(destination, snapshot, seal_file=seal, launch_token=token)
 
-    def save_started_checkpoint(snapshot):
+    def confirm_launch(row, prior):
+        row["launch_state"] = "launched"
+        row["uncertain_attempts"] = prior.get("uncertain_attempts", 0)
+
+    def save_started_checkpoint(snapshot, row, prior):
         if timing is not None:
             timing.launched = True
+        confirm_launch(row, prior)
         save_checkpoint(snapshot)
 
     save_checkpoint(evidence)
@@ -266,16 +271,19 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume, l
                 "status": "running",
                 "seconds": prior.get("seconds", 0),
                 "attempts": prior.get("attempts", 0) + 1,
+                "uncertain_attempts": prior.get("uncertain_attempts", 0) + 1,
+                "launch_state": "possibly_launched",
                 "failed_attempts": prior.get("failed_attempts", 0),
                 "failure_kinds": _accumulate_failure_kinds(prior, None),
             }
-            # A durable intent precedes Popen, and its receipt confirms exec.
+            # A durable intent precedes Popen. Its receipt means the command
+            # may have launched, even if confirmation was interrupted.
             pending = list({**previous, case["id"]: row}.values())
             launch_token = secrets.token_hex(16)
             receipt = launch_receipt_path(destination, launch_token)
             receipt.parent.mkdir(exist_ok=True)
             # Persist the intent before Popen can create any child. The launch
-            # wrapper writes a durable matching receipt immediately before exec.
+            # wrapper writes a durable matching receipt before starting it.
             save_checkpoint({**evidence, "cases": pending}, launch_token)
             timing = ProcessTiming()
             result = run_logged(
@@ -284,13 +292,17 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume, l
                 timeout=timeout,
                 env=environment,
                 timing=timing,
-                on_started=partial(save_started_checkpoint, {**evidence, "cases": pending}),
+                on_started=partial(
+                    save_started_checkpoint, {**evidence, "cases": pending}, row, prior
+                ),
                 pass_fds=(lock_fd,),
                 launch_receipt=receipt,
                 launch_token=launch_token,
             )
+            if getattr(result, "launched", True):
+                confirm_launch(row, prior)
             launched = resolve_launch_checkpoint(
-                destination, launch_token, assume_launched=getattr(result, "launched", True)
+                destination, launch_token, confirmed_launched=getattr(result, "launched", True)
             )
             if not launched:
                 evidence["cases"] = list(previous.values())
@@ -343,13 +355,15 @@ def _predict(workspace, name, repo, python, timeout, engine, provider, resume, l
             resolve_launch_checkpoint(
                 destination,
                 launch_token,
-                assume_launched=timing is not None and getattr(timing, "launched", False),
+                confirmed_launched=timing is not None and getattr(timing, "launched", False),
             )
             if launch_token is not None
             else False
         )
         if launched and pending is not None:
             evidence["cases"] = pending
+            if timing is not None and timing.launched:
+                confirm_launch(row, prior)
             if timing is not None and timing.seconds is not None:
                 row["seconds"] = prior.get("seconds", 0) + timing.seconds
         elif not launched and pending is not None:
