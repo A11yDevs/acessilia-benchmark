@@ -464,8 +464,8 @@ def test_timeout_reaps_target_and_descendants(tmp_path):
 
 def test_cleanup_after_target_exit_does_not_count_as_timeout(tmp_path, monkeypatch):
     source = processes._RECEIPT_LAUNCHER.replace(
-        "# Terminate remaining members of the owned group before leaving.",
-        "time.sleep(.4)\n# Terminate remaining members of the owned group before leaving.",
+        "reap_deadline = time.perf_counter() + .25",
+        "time.sleep(2.2)\nreap_deadline = time.perf_counter() + .25",
     )
     assert source != processes._RECEIPT_LAUNCHER
     monkeypatch.setattr(processes, "_RECEIPT_LAUNCHER", source)
@@ -479,6 +479,152 @@ def test_cleanup_after_target_exit_does_not_count_as_timeout(tmp_path, monkeypat
     )
     assert result.returncode == 0 and not result.timed_out
     assert timing.seconds == result.seconds < 0.25
+
+
+def test_supervisor_cleanup_has_its_own_bounded_deadline(tmp_path, monkeypatch):
+    source = processes._RECEIPT_LAUNCHER.replace(
+        "reap_deadline = time.perf_counter() + .25",
+        "time.sleep(.7)\nreap_deadline = time.perf_counter() + .25",
+    )
+    monkeypatch.setattr(processes, "_RECEIPT_LAUNCHER", source)
+    monkeypatch.setattr(processes, "_SUPERVISOR_CLEANUP_TIMEOUT", 0.1)
+    with pytest.raises(RuntimeError, match="prazo de limpeza"):
+        run_logged(
+            [sys.executable, "-c", "pass"],
+            tmp_path / "log",
+            timeout=10,
+            on_started=lambda: None,
+        )
+
+
+@pytest.mark.parametrize("supervisor_code", [0, -signal.SIGKILL])
+def test_no_signal_to_old_group_after_supervisor_exit(monkeypatch, supervisor_code):
+    class ExitedSupervisor:
+        pid = 12345
+        returncode = supervisor_code
+
+    def unexpected_signal(*args):
+        pytest.fail("PGID de supervisor encerrado não pode ser sinalizado.")
+
+    monkeypatch.setattr(os, "killpg", unexpected_signal)
+    processes._kill_and_wait(ExitedSupervisor(), processes._LaunchState(target_pid=54321))
+
+
+def test_interruption_after_supervisor_exit_does_not_signal_old_group(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(os, "killpg", lambda *args: calls.append(args))
+
+    def interrupt_after_exit():
+        time.sleep(0.3)
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        run_logged(
+            [sys.executable, "-c", "pass"],
+            tmp_path / "log",
+            timeout=2,
+            on_started=interrupt_after_exit,
+        )
+    assert not calls
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_child_signals_are_restored_before_exec(tmp_path, monkeypatch, direct):
+    if direct:
+        monkeypatch.setattr(
+            processes,
+            "_RECEIPT_LAUNCHER",
+            processes._RECEIPT_LAUNCHER.replace("if not can_supervise():", "if True:"),
+        )
+    result = run_logged(
+        ["/bin/sh", "-c", "kill -PIPE $$; exit 42"],
+        tmp_path / "log",
+        timeout=3,
+        on_started=lambda: None,
+    )
+    assert result.returncode == -signal.SIGPIPE
+
+
+def test_direct_fallback_cleans_group_after_leader_exits(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        processes,
+        "_RECEIPT_LAUNCHER",
+        processes._RECEIPT_LAUNCHER.replace("if not can_supervise():", "if True:"),
+    )
+    marker = tmp_path / "late"
+    child = "import pathlib,sys,time; time.sleep(.4); pathlib.Path(sys.argv[1]).touch()"
+    parent = (
+        "import subprocess,sys; subprocess.Popen([sys.executable,'-c',sys.argv[1],sys.argv[2]])"
+    )
+    result = run_logged(
+        [sys.executable, "-c", parent, child, str(marker)],
+        tmp_path / "log",
+        timeout=3,
+        on_started=lambda: None,
+    )
+    assert result.returncode == 0
+    time.sleep(0.5)
+    assert not marker.exists()
+
+
+def test_missing_supervisor_completion_is_not_success(tmp_path, monkeypatch):
+    source = processes._RECEIPT_LAUNCHER.replace(
+        "finished, returncode, timed_out = finish_target(child_pid)",
+        "os._exit(0)\nfinished, returncode, timed_out = finish_target(child_pid)",
+    )
+    monkeypatch.setattr(processes, "_RECEIPT_LAUNCHER", source)
+    with pytest.raises(RuntimeError, match="sem confirmar"):
+        run_logged(
+            [sys.executable, "-c", "pass"],
+            tmp_path / "log",
+            timeout=3,
+            on_started=lambda: None,
+        )
+
+
+def test_supervisor_crash_after_completion_is_not_success(tmp_path, monkeypatch):
+    source = processes._RECEIPT_LAUNCHER.replace(
+        "# Orphaned descendants become our children and are reaped here.",
+        "os.kill(os.getpid(), signal.SIGKILL)\n# Orphaned descendants become our children and are reaped here.",
+    )
+    assert source != processes._RECEIPT_LAUNCHER
+    monkeypatch.setattr(processes, "_RECEIPT_LAUNCHER", source)
+    with pytest.raises(RuntimeError, match="anormal"):
+        run_logged(
+            [sys.executable, "-c", "pass"],
+            tmp_path / "log",
+            timeout=3,
+            on_started=lambda: None,
+        )
+
+
+def test_direct_target_dies_when_caller_is_killed(tmp_path):
+    marker = tmp_path / "late"
+    script = textwrap.dedent("""\
+        import sys
+        from pathlib import Path
+        from acessilia_benchmark import processes
+        processes._RECEIPT_LAUNCHER = processes._RECEIPT_LAUNCHER.replace(
+            "if not can_supervise():", "if True:"
+        )
+        target = ("import os,pathlib,signal,sys,time; "
+                  "signal.signal(signal.SIGALRM,signal.SIG_IGN); "
+                  "os.kill(os.getppid(),signal.SIGKILL); time.sleep(.4); "
+                  "pathlib.Path(sys.argv[1]).touch()")
+        processes.run_logged([sys.executable, '-c', target, sys.argv[1]],
+                             Path(sys.argv[1] + '.log'), timeout=3, on_started=lambda: None)
+    """)
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2] / "src")
+    caller = subprocess.Popen([sys.executable, "-c", script, str(marker)], env=env)
+    try:
+        assert caller.wait(timeout=5) == -signal.SIGKILL
+        time.sleep(0.5)
+        assert not marker.exists()
+    finally:
+        if caller.poll() is None:
+            caller.kill()
+            caller.wait()
 
 
 def test_direct_fallback_enforces_deadline_before_blocking_callback(tmp_path, monkeypatch):

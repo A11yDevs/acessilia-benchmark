@@ -1328,6 +1328,9 @@ def test_interrupt_during_timeout_cleanup_keeps_attempt(workspace, partial, monk
 
     monkeypatch.setattr(inference, "run_logged", generate)
     with monkeypatch.context() as patch:
+        # Force the direct fallback so the caller performs group cleanup.
+        launcher = processes._RECEIPT_LAUNCHER.replace("if not can_supervise():", "if True:")
+        patch.setattr(processes, "_RECEIPT_LAUNCHER", launcher)
         patch.setattr(os, "killpg", interrupt_killpg)
         patch.setattr(subprocess.Popen, "wait", interrupt_cleanup)
         if stage == "killpg":

@@ -14,6 +14,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+_SUPERVISOR_CLEANUP_TIMEOUT = 5.0
+
 
 @dataclass(frozen=True)
 class ProcessResult:
@@ -38,6 +40,7 @@ class _LaunchState:
 
     target_pid: int | None = None
     direct: bool = False
+    completion: tuple[float, int, bool] | None = None
 
 
 def git(repo: Path, *arguments: str) -> str:
@@ -126,6 +129,7 @@ def run_logged(
                     str(ack_write) if ack_write is not None else "-1",
                     json.dumps(command),
                     json.dumps(pass_fds),
+                    str(os.getpid()),
                 ]
                 if ack_write is not None:
                     launch_fds = tuple(dict.fromkeys((*pass_fds, ack_write)))
@@ -200,11 +204,6 @@ def run_logged(
         try:
             if process is None:
                 raise
-            returncode = process.poll()
-            if returncode in (-signal.SIGALRM, -signal.SIGKILL) and (
-                "deadline" in locals() and time.perf_counter() >= deadline
-            ):
-                timing.timed_out = True
             _kill_and_wait(process, launch_state, ack_read)
         except KeyboardInterrupt:
             # A timeout can be interrupted before either killpg or wait completes.
@@ -242,30 +241,60 @@ def _wait_for_result(
 ) -> ProcessResult:
     timed_out = timing.timed_out
     completion = None
-    try:
-        code = process.wait(timeout=max(0.0, deadline - time.perf_counter()))
-    except subprocess.TimeoutExpired:
-        # The target may have finished before the deadline while the
-        # supervisor is still cleaning up. Its completion frame is sent
-        # before cleanup, so allow the supervisor a short grace to report it.
-        if launch_state is not None and launch_state.target_pid is not None:
-            with selectors.DefaultSelector() as selector:
-                selector.register(completion_fd, selectors.EVENT_READ)
-                if selector.select(0.1):
-                    completion = _read_completion(completion_fd, started, deadline)
-        if completion is not None:
-            try:
-                process.wait(timeout=0.75)
-            except subprocess.TimeoutExpired:
-                _kill_and_wait(process, launch_state, completion_fd)
-            code = completion[1]
-        else:
+    if launch_state is not None and launch_state.completion is not None:
+        finished, returncode, supervisor_timeout = launch_state.completion
+        completion = max(0.0, finished - started), returncode, supervisor_timeout
+    if (
+        completion is None
+        and launch_state is not None
+        and launch_state.target_pid is not None
+        and completion_fd is not None
+    ):
+        # Observe the target's completion directly. Waiting for the
+        # supervisor first would charge its cleanup to the target's timeout.
+        with selectors.DefaultSelector() as selector:
+            selector.register(completion_fd, selectors.EVENT_READ)
+            if selector.select(max(0.0, deadline - time.perf_counter()) + 0.1):
+                completion = _read_completion(completion_fd, started, deadline)
+    if completion is not None:
+        try:
+            process.wait(timeout=_SUPERVISOR_CLEANUP_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            _kill_and_wait(process, launch_state, completion_fd)
+            timing.seconds = completion[0]
+            timing.timed_out = timing.timed_out or completion[2]
+            raise RuntimeError("Supervisor excedeu o prazo de limpeza.") from None
+        code = completion[1]
+    else:
+        try:
+            if launch_state is None or launch_state.direct:
+                code = _wait_for_group_exit(process, deadline)
+            else:
+                code = process.wait(timeout=max(0.0, deadline - time.perf_counter()))
+        except subprocess.TimeoutExpired:
             timing.timed_out = True
             _kill_and_wait(process, launch_state, completion_fd)
             code = -signal.SIGKILL
             timed_out = True
     if completion is None:
         completion = _read_completion(completion_fd, started, deadline)
+    if (
+        completion is None
+        and launch_state is not None
+        and launch_state.target_pid is not None
+        and not timing.timed_out
+        and code == 0
+    ):
+        raise RuntimeError("Supervisor terminou sem confirmar a conclusão do comando.")
+    if (
+        completion is not None
+        and launch_state is not None
+        and launch_state.target_pid is not None
+        and process.returncode != 0
+    ):
+        timing.seconds = completion[0]
+        timing.timed_out = timing.timed_out or completion[2]
+        raise RuntimeError("Supervisor encerrou de forma anormal durante a limpeza.")
     if completion is not None:
         seconds, child_returncode, supervisor_timeout = completion
         code = child_returncode
@@ -331,7 +360,9 @@ def _wait_for_receipt(
                     if launch_state is not None:
                         launch_state.direct = True
                 elif response in (b"\x02", b"\x06"):
-                    _read_exact(ack_fd, 12)
+                    finished, returncode = struct.unpack("!di", _read_exact(ack_fd, 12))
+                    if launch_state is not None:
+                        launch_state.completion = finished, returncode, response == b"\x06"
                     if response == b"\x06" and timing is not None:
                         timing.timed_out = True
             if response not in (b"\x03", b"\x05"):
@@ -399,6 +430,7 @@ token = sys.argv[3]
 status_fd = int(sys.argv[4])
 command = json.loads(sys.argv[5])
 target_fds = tuple(json.loads(sys.argv[6]))
+caller_pid = int(sys.argv[7])
 target_pid = None
 stop_requested = False
 deadline_reached = False
@@ -475,6 +507,19 @@ if remaining <= 0:
     os._exit(124)
 signal.setitimer(signal.ITIMER_REAL, remaining)
 
+# Linux lets the supervisor reap orphaned descendants and lets a target die
+# with its supervisor even if the latter is externally killed.
+libc = ctypes.CDLL(None, use_errno=True)
+def prctl(option, value):
+    if libc.prctl(option, value, 0, 0, 0) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+def restore_child_signals():
+    for name in ('SIGPIPE', 'SIGXFZ', 'SIGXFSZ'):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), signal.SIG_DFL)
+
 def can_supervise():
     # Keep a task slot available for the command when RLIMIT_NPROC is tight.
     limit = resource.getrlimit(resource.RLIMIT_NPROC)[0]
@@ -516,6 +561,13 @@ def prepare_receipt():
 def exec_direct():
     # With no spare task slot, exec in the session leader. The close-on-exec
     # status descriptor distinguishes successful exec from an exec error.
+    try:
+        prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
+    except OSError as error:
+        send_launch_error(error)
+        os._exit(125)
+    if os.getppid() != caller_pid:
+        os._exit(125)
     prepare_receipt()
     remaining = deadline - time.perf_counter()
     if remaining <= 0:
@@ -524,6 +576,7 @@ def exec_direct():
         os._exit(124)
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    restore_child_signals()
     signal.setitimer(signal.ITIMER_REAL, remaining)
     os.set_inheritable(status_fd, False)
     send_status(b'\x03')
@@ -536,14 +589,6 @@ def exec_direct():
 
 if not can_supervise():
     exec_direct()
-
-# Linux lets the supervisor reap orphaned descendants and lets a target die
-# with its supervisor even if the latter is externally killed.
-libc = ctypes.CDLL(None, use_errno=True)
-def prctl(option, value):
-    if libc.prctl(option, value, 0, 0, 0) != 0:
-        error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error))
 
 try:
     prctl(36, 1)  # PR_SET_CHILD_SUBREAPER
@@ -582,9 +627,7 @@ if child_pid == 0:
             os._exit(125)
         signal.signal(signal.SIGALRM, signal.SIG_DFL)
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
-        for name in ('SIGPIPE', 'SIGXFZ', 'SIGXFSZ'):
-            if hasattr(signal, name):
-                signal.signal(getattr(signal, name), signal.SIG_DFL)
+        restore_child_signals()
         signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
         if os.read(gate_read, 1) != b'1':
             os._exit(125)
@@ -625,29 +668,41 @@ if not stop_requested:
 os.close(gate_write)
 with os.fdopen(error_read, 'rb') as stream:
     launch_error = stream.read()
+
+def finish_target(pid):
+    global target_pid
+    # Keep the leader as a zombie until its group has been signalled. This
+    # reserves its PID and prevents signalling a recycled process group.
+    os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+    finished = time.perf_counter()
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, blocked)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        timed_out = deadline_reached
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        # A pending signal must never use the PID after waitpid releases it.
+        target_pid = None
+        _, status = os.waitpid(pid, 0)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+    return finished, os.waitstatus_to_exitcode(status), timed_out
+
 if launch_error:
-    os.waitpid(child_pid, 0)
-    target_pid = None
+    finish_target(child_pid)
     remove_receipt()
     send_status(b'\x04' + struct.pack('!I', len(launch_error)) + launch_error)
     os._exit(127)
 if not stop_requested:
     send_status(b'\x01')
-_, status = os.waitpid(child_pid, 0)
-finished = time.perf_counter()
-returncode = os.waitstatus_to_exitcode(status)
-signal.setitimer(signal.ITIMER_REAL, 0)
-# Report the target's completion before cleanup, which may take longer
-# than the target's remaining time budget.
-send_status((b'\x06' if deadline_reached else b'\x02')
+finished, returncode, timed_out = finish_target(child_pid)
+# Report completion after signalling the owned group but before potentially
+# slow reaping of adopted descendants.
+send_status((b'\x06' if timed_out else b'\x02')
             + struct.pack('!di', finished, returncode))
-# Terminate remaining members of the owned group before leaving. Orphaned
-# descendants become our children and are reaped here.
-try:
-    os.killpg(child_pid, signal.SIGKILL)
-except ProcessLookupError:
-    pass
-target_pid = None
+# Orphaned descendants become our children and are reaped here.
 reap_deadline = time.perf_counter() + .25
 while True:
     try:
@@ -662,50 +717,89 @@ os._exit(0)
 """
 
 
+def _wait_for_exit_unreaped(process: subprocess.Popen, deadline: float):
+    """Observe our child without releasing its PID for reuse."""
+    while True:
+        status = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+        if status is not None:
+            return status
+        remaining = deadline - time.perf_counter()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(process.args, 0)
+        time.sleep(min(remaining, 0.005))
+
+
+def _wait_for_group_exit(process: subprocess.Popen, deadline: float) -> int:
+    # Direct launches own the session leader. Signal its group while the
+    # unreaped leader still reserves the numeric PID, even on a normal exit.
+    _wait_for_exit_unreaped(process, deadline)
+    with _defer_launch_sigint():
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        return process.wait()
+
+
 def _kill_and_wait(
     process: subprocess.Popen,
     launch_state: _LaunchState | None = None,
     status_fd: int | None = None,
 ) -> None:
-    def kill_group(pid: int) -> None:
-        try:
-            os.killpg(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-
     with _defer_launch_sigint():
-        if launch_state is None or launch_state.direct:
-            # The group may outlive its leader, even after wait() has returned.
-            kill_group(process.pid)
+        if process.returncode is not None:
+            return
+        try:
+            status = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+        except ChildProcessError:
+            # An external reaper has already released the PID. Never signal it.
             process.wait()
             return
 
-        # Let the supervisor kill and reap its children before it exits.
-        # A bounded wait also covers a supervisor stuck before installing
-        # its signal handler or a direct exec that ignores SIGTERM.
-        if process.poll() is None:
+        if launch_state is None or launch_state.direct:
             try:
-                process.send_signal(signal.SIGTERM)
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            return
+
+        # Only the supervisor can safely signal the target group. Its leader
+        # remains unreaped until it has done so. Never use the reported
+        # numeric target PID here after a supervisor crash.
+        if status is None:
+            try:
+                os.kill(process.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
             try:
-                process.wait(timeout=0.5)
+                _wait_for_exit_unreaped(process, time.perf_counter() + 0.5)
             except subprocess.TimeoutExpired:
-                kill_group(launch_state.target_pid or process.pid)
-                process.kill()
-                process.wait()
-
+                # The supervisor's PID is still reserved. Killing its
+                # session group also covers a direct exec whose notice had
+                # not yet been read. A crashed supervisor cannot guarantee
+                # cleanup of descendants in the separate target group.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
         if launch_state.target_pid is None and status_fd is not None:
-            # The supervisor may have died after announcing the group but
-            # before the caller read the announcement.
+            # A direct exec notice may still be unread. The process has
+            # exited without being reaped, so its session PID is reserved.
             os.set_blocking(status_fd, False)
             try:
                 first = os.read(status_fd, 1)
-                if first == b"\x05":
+                if first == b"\x03":
+                    launch_state.direct = True
+                elif first == b"\x05":
                     launch_state.target_pid = struct.unpack("!I", _read_exact(status_fd, 4))[0]
             except BlockingIOError:
                 pass
             finally:
                 os.set_blocking(status_fd, True)
-        kill_group(launch_state.target_pid or process.pid)
+        if launch_state.direct:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         process.wait()

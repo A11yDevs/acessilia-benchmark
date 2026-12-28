@@ -181,19 +181,22 @@ def test_inference_stops_before_writing_when_toolbox_provider_is_unhealthy(
     assert not (destination / "inference.json").exists()
 
 
-def test_interrupt_kills_group_even_if_leader_already_exited(tmp_path, monkeypatch):
-    child = Mock(pid=123, returncode=0)
+def test_interrupt_cleans_group_before_reaping_leader(tmp_path, monkeypatch):
+    child = Mock(pid=123, returncode=None)
     child.wait.side_effect = [KeyboardInterrupt, 0]
     launch = Mock(return_value=child)
     kill_group = Mock()
     monkeypatch.setattr(subprocess, "Popen", launch)
     monkeypatch.setattr(os, "killpg", kill_group)
+    # waitid(WNOWAIT) observes the exited child without releasing its PID.
+    monkeypatch.setattr(os, "waitid", lambda *args: object())
 
     with pytest.raises(KeyboardInterrupt):
         run_logged(["unused"], tmp_path / "process.log", timeout=5)
 
     assert launch.call_args.kwargs["start_new_session"]
-    kill_group.assert_called_once_with(child.pid, signal.SIGKILL)
+    assert kill_group.call_count == 2
+    kill_group.assert_called_with(child.pid, signal.SIGKILL)
 
 
 def test_sigint_during_failed_launch_restores_handler_without_attempt(tmp_path, monkeypatch):

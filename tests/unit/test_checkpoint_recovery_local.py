@@ -370,9 +370,11 @@ def test_receipt_commit_executes_even_when_ack_reader_is_gone(tmp_path):
         str(ack_write),
         json.dumps(command),
         json.dumps([]),
+        str(os.getpid()),
     ]
     child = subprocess.Popen(
         wrapper,
+        start_new_session=True,
         pass_fds=(ack_write,),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
