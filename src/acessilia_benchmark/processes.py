@@ -183,7 +183,7 @@ def run_logged(
                     started,
                     deadline,
                     timing,
-                    cap_seconds=True,
+                    cap_seconds=timeout,
                     completion_fd=ack_read,
                     launch_state=launch_state,
                 )
@@ -196,7 +196,7 @@ def run_logged(
                     started,
                     deadline,
                     timing,
-                    cap_seconds=True,
+                    cap_seconds=timeout,
                     completion_fd=ack_read,
                     launch_state=launch_state,
                 )
@@ -239,7 +239,7 @@ def _wait_for_result(
     deadline: float,
     timing: ProcessTiming,
     *,
-    cap_seconds: bool = False,
+    cap_seconds: float | None = None,
     completion_fd: int | None = None,
     launch_state: _LaunchState | None = None,
 ) -> ProcessResult:
@@ -330,8 +330,8 @@ def _wait_for_result(
         _kill_and_wait(process, launch_state)
         code = -signal.SIGKILL
         timed_out = True
-    if cap_seconds:
-        seconds = min(seconds, max(0.0, deadline - started))
+    if cap_seconds is not None:
+        seconds = min(seconds, cap_seconds)
     timing.seconds = seconds
     return ProcessResult(code, seconds, timed_out)
 
@@ -552,6 +552,37 @@ def can_supervise():
     except (OSError, ValueError):
         return False
 
+def probe_task_slots():
+    # RLIMIT_NPROC may count tasks invisible in this procfs namespace.
+    # Ask the kernel whether two additional tasks can coexist, leaving
+    # one slot for the command after the supervisor starts it.
+    try:
+        read_fd, write_fd = os.pipe()
+    except OSError:
+        return False
+    first = second = None
+    try:
+        first = os.fork()
+        if first == 0:
+            try:
+                os.close(write_fd)
+                os.read(read_fd, 1)
+            finally:
+                os._exit(0)
+        second = os.fork()
+        if second == 0:
+            os._exit(0)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(read_fd)
+        os.close(write_fd)
+        if second:
+            os.waitpid(second, 0)
+        if first:
+            os.waitpid(first, 0)
+
 def prepare_receipt():
     try:
         write_receipt()
@@ -594,6 +625,8 @@ def exec_direct():
         os._exit(127)
 
 if not can_supervise():
+    exec_direct()
+if not probe_task_slots():
     exec_direct()
 
 try:

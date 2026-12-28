@@ -1,6 +1,7 @@
 """Exercise deadline monitoring without remote services or extra task slots."""
 
 import ctypes
+import errno
 import fcntl
 import os
 import shutil
@@ -917,13 +918,48 @@ def test_direct_fallback_enforces_deadline_before_blocking_callback(tmp_path, mo
     assert not marker.exists()
 
 
-def test_rlimit_nproc_leaves_child_its_thread_slot(tmp_path):
+@pytest.mark.parametrize("second_fork_fails", [False, True])
+def test_task_slot_probe_reaps_temporary_children(second_fork_fails):
+    source = processes._RECEIPT_LAUNCHER.split("def probe_task_slots():", 1)[1].split(
+        "\ndef prepare_receipt():", 1
+    )[0]
+    closed, waited = [], []
+    forks = iter((101, 102))
+
+    def fork():
+        pid = next(forks)
+        if pid == 102 and second_fork_fails:
+            raise OSError(errno.EAGAIN, "sem slot")
+        return pid
+
+    fake_os = SimpleNamespace(
+        pipe=lambda: (11, 12),
+        fork=fork,
+        close=closed.append,
+        waitpid=lambda pid, flags: waited.append(pid),
+    )
+    namespace = {"os": fake_os}
+    exec("def probe_task_slots():" + source, namespace)
+    assert namespace["probe_task_slots"]() is (not second_fork_fails)
+    assert closed == [11, 12]
+    assert waited == ([101] if second_fork_fails else [102, 101])
+
+
+@pytest.mark.parametrize("underestimated_proc_count", [False, True])
+def test_rlimit_nproc_leaves_child_its_thread_slot(tmp_path, underestimated_proc_count):
     # Limit only an isolated interpreter. Find the current UID's usable task
     # budget because other processes may already count against RLIMIT_NPROC.
     program = textwrap.dedent("""\
         import errno, resource, subprocess, sys
         from pathlib import Path
-        from acessilia_benchmark.processes import run_logged
+        from acessilia_benchmark import processes
+
+        if sys.argv[2] == 'underestimated':
+            # Even when procfs suggests supervision is possible, the
+            # kernel may count tasks outside the visible PID namespace.
+            processes._RECEIPT_LAUNCHER = processes._RECEIPT_LAUNCHER.replace(
+                "if not can_supervise():", "if False:"
+            )
 
         hard = resource.getrlimit(resource.RLIMIT_NPROC)[1]
         upper = 65536 if hard == resource.RLIM_INFINITY else min(hard, 65536)
@@ -952,15 +988,21 @@ def test_rlimit_nproc_leaves_child_its_thread_slot(tmp_path):
         script = ('import pathlib,sys,threading,time; time.sleep(.1); '
                   't=threading.Thread(target=lambda:None); t.start(); t.join(); '
                   'pathlib.Path(sys.argv[1]).touch()')
-        result = run_logged([sys.executable, '-c', script, str(root / 'marker')],
-                            root / 'log', timeout=5, on_started=lambda: None)
+        result = processes.run_logged([sys.executable, '-c', script, str(root / 'marker')],
+                                      root / 'log', timeout=5, on_started=lambda: None)
         assert result.returncode == 0, (result, (root / 'log').read_text())
         assert (root / 'marker').exists()
     """)
     env = os.environ.copy()
     env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2] / "src")
     completed = subprocess.run(
-        [sys.executable, "-c", program, str(tmp_path)],
+        [
+            sys.executable,
+            "-c",
+            program,
+            str(tmp_path),
+            "underestimated" if underestimated_proc_count else "normal",
+        ],
         env=env,
         text=True,
         capture_output=True,
